@@ -19,22 +19,20 @@ def push_line_message(user_id, message_text):
 
 
 def generate_market_report():
-  # 讀取你倉庫裡的 watchlist 或市場資料作為推播內容範本
   report = "🤖【台美股戰情室自動戰報】\n"
   report += "--------------------\n"
   report += "📌 系統運行正常，盤前/盤後數據已同步。\n"
 
-  # 試著讀取 watchlist 確保資料正常
   try:
     if os.path.exists("watchlist.json"):
       with open("watchlist.json", "r", encoding="utf-8") as f:
         wl = json.load(f)
-        report += (
-            f"👀 目前追蹤標的數：{len(wl) if isinstance(wl, [list, dict]) else '正常'}\n"
-        )
+        count = len(wl) if isinstance(wl, (list, dict)) else "正常"
+        report += f"👀 目前追蹤標的數：{count}\n"
   except Exception as e:
-    report += f"📊 標的讀取狀態：已就緒\n"
+    report += "📊 標的讀取狀態：已就緒\n"
 
+  # 這裡補上了正確的 /my_stock/ 斜線結尾
   report += "\n🔗 戰情室網頁：\nhttps://hongahome.github.io/my_stock/"
   return report
 
