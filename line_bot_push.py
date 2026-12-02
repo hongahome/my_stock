@@ -3,7 +3,7 @@ import os
 import requests
 import yfinance as yf
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 
 def push_line_message(user_id, message_text):
     access_token = os.getenv("LINE_CHANNEL_ACCESS_TOKEN")
@@ -22,11 +22,11 @@ def push_line_message(user_id, message_text):
     else:
         print(f"推播失敗: {response.text}")
 
-def generate_market_report():
+def generate_morning_report():
+    """ 早上 8:15 發送：美股夜盤與追蹤清單簡易快照 """
     report = "🌅【台美股早安戰報與夜盤總結】\n"
     report += "====================\n"
 
-    # 1. 抓取美股夜盤關鍵指標
     us_tickers = {
         "^SOX": "費城半導體",
         "^IXIC": "那斯達克",
@@ -48,10 +48,9 @@ def generate_market_report():
                     val_str = f"{curr:.2f}%" if sym == "^TNX" else f"{curr:,.2f}"
                     report += f"• {name}：{val_str} ({chg:+.2f}%)\n"
             report += "--------------------\n"
-    except Exception as e:
+    except Exception:
         report += "🇺🇸 美股數據抓取中...\n--------------------\n"
 
-    # 2. 讀取追蹤清單並跑簡易量化摘要
     watchlist = []
     if os.path.exists("watchlist.json"):
         try:
@@ -59,20 +58,16 @@ def generate_market_report():
                 watchlist = json.load(f)
         except Exception:
             pass
-
     if not watchlist:
         watchlist = ["1303", "3105", "8046", "2368", "3081"]
 
-    # 下載台股清單
-    tw_syms = [f"{c}.TW" if not c.endswith(('.TW', '.TWO')) else c for c in watchlist]
-    # 為了保證上櫃也能抓到，嘗試自動對應
+    tw_syms = [f"{c}.TW" for c in watchlist]
     try:
         tw_data = yf.download(tw_syms, period="5d", progress=False, auto_adjust=True)
         c_df = tw_data["Close"] if isinstance(tw_data.columns, pd.MultiIndex) else tw_data[["Close"]]
         
         report += "🇹🇼 <b>追蹤清單即時狀態摘要：</b>\n"
         for code in watchlist:
-            # 尋找對應欄位
             matched_col = None
             for col in c_df.columns:
                 if code in str(col):
@@ -83,8 +78,6 @@ def generate_market_report():
                 px = float(series.iloc[-1])
                 prev_px = float(series.iloc[-2]) if len(series) >= 2 else px
                 chg_pct = (px - prev_px) / prev_px * 100 if prev_px != 0 else 0
-                
-                # 簡單均線判斷
                 ma5 = float(series.tail(5).mean()) if len(series) >= 5 else px
                 status = "🟢 站上短均" if px >= ma5 else "🔴 短均之下"
                 report += f"• <b>{code}</b>：{px:.1f} ({chg_pct:+.2f}%) ｜ {status}\n"
@@ -97,10 +90,64 @@ def generate_market_report():
     report += "🔗 <b>完整互動戰情室：</b>\nhttps://mystock-npcj2y23s73k5uwumvs8qj.streamlit.app/"
     return report
 
+def generate_afternoon_report():
+    """ 下午 4:30 發送：盤後個股進階量化診斷與多空評級 """
+    from swing_diag_engine import run_swing_diagnosis
+    
+    report = "🤖【台美股盤後量化戰情室戰報】\n"
+    report += "====================\n"
+
+    watchlist = []
+    if os.path.exists("watchlist.json"):
+        try:
+            with open("watchlist.json", "r", encoding="utf-8") as f:
+                watchlist = json.load(f)
+        except Exception:
+            pass
+    if not watchlist:
+        watchlist = ["1303", "3105", "8046", "2368", "3081"]
+
+    mkt_env_recorded = False
+    for code in watchlist:
+        res = run_swing_diagnosis(code)
+        if res.get("status") == "OK":
+            if not mkt_env_recorded:
+                report += f"🌍 大盤環境：{res.get('mkt_env', 'N/A')}\n"
+                report += "--------------------\n"
+                mkt_env_recorded = True
+
+            name = res.get("name", code)
+            px = res.get("px", 0)
+            chg = res.get("chg_pct", 0)
+            title = res.get("title", "")
+            report += f"📌 【{code} {name}】 報價：{px:,.2f} ({chg:+.2f}%)\n"
+            report += f"   狀態：{title}\n"
+            signals = res.get("smart_money_signals", [])
+            if signals:
+                report += f"   💡 亮點：{signals[0]}\n"
+            report += "--------------------\n"
+        else:
+            report += f"📌 標的 {code} 讀取狀態：資料準備中\n--------------------\n"
+
+    report += "\n🔗 <b>戰情室完整網頁：</b>\nhttps://mystock-npcj2y23s73k5uwumvs8qj.streamlit.app/"
+    return report
+
 if __name__ == "__main__":
     user_id = os.getenv("LINE_USER_ID")
-    if user_id:
-        message = generate_market_report()
-        push_line_message(user_id, message)
-    else:
+    if not user_id:
         print("尚未設定 LINE_USER_ID")
+        exit()
+
+    # 取得台灣時間 (UTC+8)
+    tw_now = datetime.now(timezone(timedelta(hours=8)))
+    current_hour = tw_now.hour
+
+    # 簡單用時間判斷：若在 12 點以前觸發則發送早安戰報，12 點以後則發送下午盤後戰報
+    if current_hour < 12:
+        print("執行發送：早安戰報")
+        message = generate_morning_report()
+    else:
+        print("執行發送：盤後量化戰報")
+        message = generate_afternoon_report()
+
+    push_line_message(user_id, message)
