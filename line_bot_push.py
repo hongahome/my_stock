@@ -32,8 +32,10 @@ def generate_market_report():
   except Exception as e:
     report += "📊 標的讀取狀態：已就緒\n"
 
-  # 這裡補上了正確的 /my_stock/ 斜線結尾
-  report += "\n🔗 戰情室網頁：\nhttps://hongahome.github.io/my_stock/"
+  # 嵌入正確的 Streamlit 網址
+  report += (
+      "\n🔗 戰情室網頁：\nhttps://mystock-npcj2y23s73k5uwumvs8qj.streamlit.app/"
+  )
   return report
 
 
