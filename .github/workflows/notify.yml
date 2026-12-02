@@ -2,8 +2,7 @@ name: Daily Stock Line Notify
 
 on:
   schedule:
-    - cron: '15 0 * * 1-5'
-    - cron: '30 8 * * 1-5'
+    - cron: '15 0,8 * * 1-5'
   workflow_dispatch:
 
 jobs:
@@ -20,9 +19,10 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install requests pandas
+          pip install --upgrade pip
+          pip install yfinance pandas numpy requests pillow
 
-      - name: Run Line Bot Push
+      - name: Run script
         env:
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
