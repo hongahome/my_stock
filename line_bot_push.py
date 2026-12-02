@@ -1,27 +1,31 @@
-import os
-import requests
+name: Daily Stock Line Notify
 
+on:
+  schedule:
+    # 早上 8:15 (台灣時間 UTC+8 -> 00:15 UTC)，下午 4:30 (台灣時間 UTC+8 -> 08:30 UTC)
+    - cron: '15 0 * * 1-5'
+    - cron: '30 8 * * 1-5'
+  workflow_dispatch:
 
-def push_line_message(user_id, message_text):
-  access_token = os.getenv("LINE_CHANNEL_ACCESS_TOKEN")
-  url = "https://api.line.me/v2/bot/message/push"
-  headers = {
-      "Content-Type": "application/json",
-      "Authorization": f"Bearer {access_token}",
-  }
-  data = {"to": user_id, "messages": [{"type": "text", "text": message_text}]}
-  response = requests.post(url, headers=headers, json=data)
-  if response.status_code == 200:
-    print(f"成功推播給 {user_id}")
-  else:
-    print(f"推播失敗: {response.text}")
+jobs:
+  run-notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
 
-if __name__ == "__main__":
-  sample_message = "🤖【台美股戰情系統】\n指定名單推播測試成功！之後只有名單內的人會收到通知。"
-  target_user_ids = [
-      os.getenv("LINE_USER_ID"),
-  ]
-  for uid in target_user_ids:
-    if uid:
-      push_line_message(uid, sample_message)
+      - name: Install dependencies
+        run: |
+          pip install requests pandas
+
+      - name: Run Line Bot Push
+        env:
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+        run: |
+          python line_bot_push.py
