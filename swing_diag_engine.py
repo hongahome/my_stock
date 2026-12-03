@@ -27,14 +27,13 @@ def extract_screenshot_info(image_bytes):
     try:
         img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
         w, h = img.size
-        crop_bottom = img.crop((0, int(h * 0.55), w, int(h * 0.92)))
+        crop_bottom = img.crop((int(w * 0.72), int(h * 0.55), int(w * 0.94), int(h * 0.92)))
         arr = np.asarray(crop_bottom, dtype=np.float32)
         r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
         red_px = int(np.sum((r > 140) & (r > g * 1.35) & (r > b * 1.35)))
         green_px = int(np.sum((g > 130) & (g > r * 1.25) & (g > b * 1.15)))
-        if red_px + green_px > 120:
+        if red_px + green_px > 30:
             info["red_green_ratio"] = round(red_px / max(1, red_px + green_px) * 100, 1)
-
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
             tmp_img = tf.name
             img.save(tmp_img)
