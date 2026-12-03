@@ -52,11 +52,10 @@ def get_days_to_expiry(dt):
     if wd == 3: return 1.0
     return 3.0
 
-def find_best_wall(gex_map: dict, oi_map: dict, center_px: float, is_call: bool, min_dist: int = 100) -> int:
-    """在指定區間內尋找 GEX 與 OI 最集中的真實結構牆，避免與現價過近或重疊"""
+def find_best_wall(gex_map: dict, center_px: float, is_call: bool, min_dist: int = 50) -> int:
+    """在指定區間內尋找 GEX 最集中的真實結構牆"""
     if not gex_map:
         return 0
-    # 優先過濾出距離現價至少 min_dist 以上的履約價，避免牆面全擠在現價旁
     filtered = {
         k: v for k, v in gex_map.items()
         if (k >= center_px + min_dist if is_call else k <= center_px - min_dist)
@@ -191,9 +190,9 @@ def calculate_taifex_data() -> dict:
     T_rem = rem_days / 252.0
     sigma_est, r_rate = 0.22, 0.015
 
-    # 動態比例區間（隨指數高低自動適應：短線約 ±2%，波段約 ±4.5%）
+    # 短線小區間（約 ±2%）與 波段大區間（拉大至最低 2,000 點或 5.5%）
     small_span = max(700, int(txf_close * 0.02))
-    big_span = max(1600, int(txf_close * 0.045))
+    big_span = max(2000, int(txf_close * 0.055))
 
     small_c_gex, small_p_gex = {}, {}
     big_c_gex, big_p_gex = {}, {}
@@ -218,19 +217,19 @@ def calculate_taifex_data() -> dict:
 
         net_gex_total += (c_gex - p_gex)
 
-    sc_wall = find_best_wall(small_c_gex, call_oi_map, txf_close, is_call=True, min_dist=50)
-    sp_wall = find_best_wall(small_p_gex, put_oi_map, txf_close, is_call=False, min_dist=50)
-    bc_wall = find_best_wall(big_c_gex, call_oi_map, txf_close, is_call=True, min_dist=200)
-    bp_wall = find_best_wall(big_p_gex, put_oi_map, txf_close, is_call=False, min_dist=200)
+    # 1. 先找出短線小區間的最強牆面
+    sc_wall = find_best_wall(small_c_gex, txf_close, is_call=True, min_dist=50)
+    sp_wall = find_best_wall(small_p_gex, txf_close, is_call=False, min_dist=50)
 
-    if not sc_wall or not sp_wall or not bc_wall or not bp_wall:
-        raise RuntimeError(f"【數據異常】{q_date} 選擇權區間履約價數據不足，無法計算有效撐壓牆。")
+    if not sc_wall or not sp_wall:
+        raise RuntimeError(f"【數據異常】{q_date} 選擇權短線區間履約價數據不足，無法計算有效撐壓牆。")
 
-    # 確保大牆外擴於小牆
-    if bc_wall < sc_wall:
-        bc_wall = sc_wall
-    if bp_wall > sp_wall:
-        bp_wall = sp_wall
+    # 2. 強制大區間（天花板/地板）在更外圍尋找（排除小區間已佔據的價位），確保拉開波段差距
+    outer_c_gex = {k: v for k, v in big_c_gex.items() if k > sc_wall}
+    outer_p_gex = {k: v for k, v in big_p_gex.items() if k < sp_wall}
+
+    bc_wall = max(outer_c_gex, key=outer_c_gex.get) if outer_c_gex else int(sc_wall + 500)
+    bp_wall = max(outer_p_gex, key=outer_p_gex.get) if outer_p_gex else int(sp_wall - 500)
 
     # 計算 Gamma Flip（波動翻轉點）
     scan_low, scan_high = int(txf_close * 0.85), int(txf_close * 1.15)
