@@ -1,13 +1,19 @@
 import os
+import io
+import csv
 import json
 import math
 import ssl
 import urllib.request
+import urllib.parse
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 
 ctx = ssl._create_unverified_context()
-HEADERS = {"User-Agent": "Mozilla/5.0"}
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+    "Accept": "*/*",
+}
 
 
 def fetch_json(url: str) -> list:
@@ -16,20 +22,32 @@ def fetch_json(url: str) -> list:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def fetch_taifex_csv(url: str, form_data: dict) -> list[dict]:
+    encoded = urllib.parse.urlencode(form_data).encode("utf-8")
+    req = urllib.request.Request(url, data=encoded, headers=HEADERS, method="POST")
+    with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
+        raw = resp.read()
+    text = raw.decode("cp950", errors="ignore")
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return []
+    reader = csv.DictReader(io.StringIO("\n".join(lines)))
+    return [{(k or "").strip(): (v or "").strip() for k, v in row.items()} for row in reader]
+
+
 def to_float(val, default=0.0) -> float:
     try:
         s = str(val).replace(",", "").replace("%", "").strip()
-        return float(s) if s and s != "-" else default
+        return float(s) if s and s not in ("-", "--") else default
     except Exception:
         return default
 
 
 def normalize_date(val) -> str:
-    """將期交所民國年（如 1151203 或 115/12/03）統一轉為西元 YYYYMMDD"""
     s = "".join(ch for ch in str(val) if ch.isdigit())
     if len(s) == 7:
         return str(int(s) + 19110000)
-    return s
+    return s[:8] if len(s) >= 8 else s
 
 
 def norm_pdf(x: float) -> float:
@@ -45,13 +63,11 @@ def bs_gamma(spot: float, strike: float, t_years: float, r: float = 0.015, sigma
 
 
 def estimate_dte(contract_code: str, trade_dt: date) -> int:
-    """估算距離結算日天數（支援週選 W/F 與月選 YYYYMM）"""
     code = contract_code.strip()
     try:
         year = int(code[:4])
         month = int(code[4:6])
         first_day = date(year, month, 1)
-
         if len(code) == 6:
             offset = (2 - first_day.weekday()) % 7
             settle = first_day + timedelta(days=offset + 14)
@@ -61,14 +77,12 @@ def estimate_dte(contract_code: str, trade_dt: date) -> int:
             idx = int("".join(ch for ch in tag if ch.isdigit()) or "1")
             offset = (target_wd - first_day.weekday()) % 7
             settle = first_day + timedelta(days=offset + (idx - 1) * 7)
-
         return max((settle - trade_dt).days, 0)
     except Exception:
         return 3
 
 
 def compute_net_gex(spot: float, strike_oi: dict, t_years: float) -> float:
-    """計算造市商淨 Gamma 曝險（單位：億新台幣）"""
     gex = 0.0
     for k, oi in strike_oi.items():
         gamma = bs_gamma(spot, k, t_years)
@@ -77,7 +91,6 @@ def compute_net_gex(spot: float, strike_oi: dict, t_years: float) -> float:
 
 
 def find_gamma_flip(close_price: float, strike_oi: dict, t_years: float) -> int:
-    """掃描現價上下 2,500 點尋找正負 Gamma 翻轉點"""
     low = int(close_price - 2500)
     high = int(close_price + 2500)
     step = 10
@@ -101,94 +114,231 @@ def find_gamma_flip(close_price: float, strike_oi: dict, t_years: float) -> int:
 
 
 def pick_wall(strike_oi: dict, close_price: float, band: int, side: str) -> tuple[int, int]:
-    """在指定點數區間內找出最大未平倉壓力（Call）或支撐（Put）"""
-    if side == "call":
-        candidates = [(k, v["call"]) for k, v in strike_oi.items() if close_price <= k <= close_price + band]
-        if not candidates:
-            candidates = [(k, v["call"]) for k, v in strike_oi.items() if abs(k - close_price) <= band]
-    else:
-        candidates = [(k, v["put"]) for k, v in strike_oi.items() if close_price - band <= k <= close_price]
-        if not candidates:
-            candidates = [(k, v["put"]) for k, v in strike_oi.items() if abs(k - close_price) <= band]
-
+    """在收盤價上下 band 點區間內找出最大未平倉壓力（Call）或支撐（Put）"""
+    candidates = [(k, v[side]) for k, v in strike_oi.items() if abs(k - close_price) <= band]
     if not candidates:
         candidates = [(k, v[side]) for k, v in strike_oi.items()]
     if not candidates:
         return round(close_price), 0
-
     best_k, best_oi = max(candidates, key=lambda x: x[1])
     return int(round(best_k)), int(round(best_oi))
+
+
+def get_futures_data(tw_now: datetime) -> list[dict]:
+    """取得近期期貨日行情（優先 OpenAPI，失敗自動改抓期交所 CSV）"""
+    rows = []
+    try:
+        raw = fetch_json("https://openapi.taifex.com.tw/v1/DailyMarketReportFut")
+        for r in raw:
+            rows.append({
+                "date": normalize_date(r.get("Date", "")),
+                "contract": r.get("Contract", "").strip(),
+                "month": r.get("ContractMonth(Week)", "").strip(),
+                "close": to_float(r.get("Close")),
+                "oi": to_float(r.get("OpenInterest")),
+                "session": r.get("TradingSession", "一般").strip(),
+            })
+    except Exception as e:
+        print(f"OpenAPI 期貨抓取失敗，切換 CSV 備援：{e}")
+
+    if not any(r["contract"] in ("TX", "臺股期貨") and r["close"] > 0 for r in rows):
+        start_s = (tw_now - timedelta(days=7)).strftime("%Y/%m/%d")
+        end_s = tw_now.strftime("%Y/%m/%d")
+        for cid in ("TX", "MTX"):
+            csv_rows = fetch_taifex_csv(
+                "https://www.taifex.com.tw/cht/3/futDataDown",
+                {"down_type": "1", "commodity_id": cid, "queryStartDate": start_s, "queryEndDate": end_s},
+            )
+            for r in csv_rows:
+                rows.append({
+                    "date": normalize_date(r.get("交易日期", "")),
+                    "contract": r.get("契約", "").strip(),
+                    "month": r.get("到期月份(週別)", "").strip(),
+                    "close": to_float(r.get("收盤價")),
+                    "oi": to_float(r.get("未沖銷契約數")),
+                    "session": r.get("交易時段", "一般").strip(),
+                })
+    return rows
+
+
+def get_options_data(tw_now: datetime) -> list[dict]:
+    """取得近期選擇權日行情（優先 OpenAPI，失敗自動改抓期交所 CSV）"""
+    rows = []
+    try:
+        raw = fetch_json("https://openapi.taifex.com.tw/v1/DailyMarketReportOpt")
+        for r in raw:
+            rows.append({
+                "date": normalize_date(r.get("Date", "")),
+                "contract": r.get("Contract", "").strip(),
+                "month": r.get("ContractMonth(Week)", "").strip(),
+                "strike": to_float(r.get("StrikePrice")),
+                "cp": r.get("CallPut", "").strip(),
+                "oi": to_float(r.get("OpenInterest")),
+                "session": r.get("TradingSession", "一般").strip(),
+            })
+    except Exception as e:
+        print(f"OpenAPI 選擇權抓取失敗，切換 CSV 備援：{e}")
+
+    if not any(r["contract"] in ("TXO", "臺指選擇權") and r["oi"] > 0 for r in rows):
+        start_s = (tw_now - timedelta(days=7)).strftime("%Y/%m/%d")
+        end_s = tw_now.strftime("%Y/%m/%d")
+        csv_rows = fetch_taifex_csv(
+            "https://www.taifex.com.tw/cht/3/optDataDown",
+            {"down_type": "1", "commodity_id": "TXO", "queryStartDate": start_s, "queryEndDate": end_s},
+        )
+        for r in csv_rows:
+            rows.append({
+                "date": normalize_date(r.get("交易日期", "")),
+                "contract": r.get("契約", "").strip(),
+                "month": r.get("到期月份(週別)", "").strip(),
+                "strike": to_float(r.get("履約價")),
+                "cp": r.get("買賣權", "").strip(),
+                "oi": to_float(r.get("未沖銷契約數")),
+                "session": r.get("交易時段", "一般").strip(),
+            })
+    return rows
+
+
+def get_pc_ratio(latest_date: str, tw_now: datetime, strike_oi: dict) -> float:
+    try:
+        raw = fetch_json("https://openapi.taifex.com.tw/v1/PutCallRatio")
+        for r in raw:
+            if normalize_date(r.get("Date", "")) == latest_date:
+                v = to_float(r.get("PutCallRatio"))
+                if v > 0:
+                    return v
+    except Exception:
+        pass
+
+    try:
+        start_s = (tw_now - timedelta(days=7)).strftime("%Y/%m/%d")
+        end_s = tw_now.strftime("%Y/%m/%d")
+        csv_rows = fetch_taifex_csv(
+            "https://www.taifex.com.tw/cht/3/pcRatioDown",
+            {"queryStartDate": start_s, "queryEndDate": end_s},
+        )
+        for r in csv_rows:
+            if normalize_date(r.get("日期", "")) == latest_date:
+                v = to_float(r.get("買賣權未平倉量比率%"))
+                if v > 0:
+                    return v
+    except Exception:
+        pass
+
+    tot_c = sum(v["call"] for v in strike_oi.values())
+    tot_p = sum(v["put"] for v in strike_oi.values())
+    return (tot_p / tot_c * 100.0) if tot_c > 0 else 0.0
+
+
+def get_institutional_futures(latest_date: str, tw_now: datetime) -> tuple[int, int, int]:
+    """回傳 (外資大台淨未平倉, 外資大台單日增減, 法人小台淨未平倉總和)"""
+    parsed = []
+    try:
+        raw = fetch_json(
+            "https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
+        )
+        for r in raw:
+            parsed.append({
+                "date": normalize_date(r.get("Date", "")),
+                "contract": r.get("Contract", "").strip(),
+                "trader": r.get("TraderType", "").strip(),
+                "net_oi": int(round(to_float(r.get("NetOpenInterest")))),
+            })
+    except Exception as e:
+        print(f"OpenAPI 三大法人抓取失敗，切換 CSV 備援：{e}")
+
+    if not any(p["date"] == latest_date for p in parsed):
+        start_s = (tw_now - timedelta(days=7)).strftime("%Y/%m/%d")
+        end_s = tw_now.strftime("%Y/%m/%d")
+        csv_rows = fetch_taifex_csv(
+            "https://www.taifex.com.tw/cht/3/futContractsDateDown",
+            {"queryStartDate": start_s, "queryEndDate": end_s, "commodityId": ""},
+        )
+        for r in csv_rows:
+            parsed.append({
+                "date": normalize_date(r.get("日期", "")),
+                "contract": r.get("商品名稱", "").strip(),
+                "trader": r.get("身份別", "").strip(),
+                "net_oi": int(round(to_float(r.get("多空淨額口數") or r.get("未平倉餘額多空淨額口數")))),
+            })
+
+    dates = sorted({p["date"] for p in parsed if p["date"] <= latest_date})
+    prev_date = dates[-2] if len(dates) >= 2 and dates[-1] == latest_date else None
+
+    f_net, f_prev, inst_mtx = 0, 0, 0
+    for p in parsed:
+        if p["date"] == latest_date:
+            if p["contract"] in ("TX", "臺股期貨") and "外資" in p["trader"]:
+                f_net = p["net_oi"]
+            elif p["contract"] in ("MTX", "小型臺指期貨"):
+                inst_mtx += p["net_oi"]
+        elif prev_date and p["date"] == prev_date and p["contract"] in ("TX", "臺股期貨") and "外資" in p["trader"]:
+            f_prev = p["net_oi"]
+
+    f_diff = f_net - f_prev if prev_date else 0
+    return f_net, f_diff, inst_mtx
 
 
 def build_report() -> str | None:
     tw_now = datetime.now(ZoneInfo("Asia/Taipei"))
     today_str = tw_now.strftime("%Y%m%d")
+    is_manual = os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    is_morning = tw_now.hour < 12
 
-    # 1. 抓取台指期近月收盤 & 小台總未平倉
-    fut_rows = fetch_json("https://openapi.taifex.com.tw/v1/DailyMarketReportFut")
-    tx_rows = [
+    fut_rows = get_futures_data(tw_now)
+    tx_reg = [
         r for r in fut_rows
-        if r.get("Contract", "").strip() in ("TX", "臺股期貨")
-        and r.get("TradingSession", "一般").strip() in ("一般", "")
-        and to_float(r.get("Close")) > 0
+        if r["contract"] in ("TX", "臺股期貨")
+        and r["session"] in ("一般", "Regular", "")
+        and r["close"] > 0
     ]
-    if not tx_rows:
-        print("期交所期貨日報無 TX 資料")
+    if not tx_reg:
+        raise RuntimeError("無法取得期交所 TX 期貨收盤資料（OpenAPI 與 CSV 皆無資料）")
+
+    latest_date = max(r["date"] for r in tx_reg)
+    print(f"目前模式：{'早盤快報' if is_morning else '盤後撐壓'}｜期交所最新交易日：{latest_date}｜今日：{today_str}")
+
+    if (not is_morning) and (not is_manual) and latest_date != today_str:
+        print(f"排程檢查：最新交易日 {latest_date} 非今日 {today_str}（休市或尚未更新），略過推播。")
         return None
 
-    latest_date = max(normalize_date(r.get("Date", "")) for r in tx_rows)
-    print(f"期交所最新交易日：{latest_date}，今日：{today_str}")
-    if latest_date != today_str:
-        print("非今日交易資料（休市或尚未更新），略過推播。")
-        return None
-
-    tx_today = sorted(
-        [r for r in tx_rows if normalize_date(r.get("Date", "")) == latest_date],
-        key=lambda x: x.get("ContractMonth(Week)", "").strip()
+    tx_day_rows = sorted(
+        [r for r in tx_reg if r["date"] == latest_date],
+        key=lambda x: x["month"]
     )
-    tx_close = to_float(tx_today[0].get("Close"))
+    tx_close = tx_day_rows[0]["close"]
 
     mtx_total_oi = sum(
-        to_float(r.get("OpenInterest"))
-        for r in fut_rows
-        if normalize_date(r.get("Date", "")) == latest_date
-        and r.get("Contract", "").strip() in ("MTX", "小型臺指期貨")
-        and r.get("TradingSession", "一般").strip() in ("一般", "")
+        r["oi"] for r in fut_rows
+        if r["date"] == latest_date
+        and r["contract"] in ("MTX", "小型臺指期貨")
+        and r["session"] in ("一般", "Regular", "")
     )
 
-    # 2. 抓取選擇權每日行情並鎖定最大未平倉契約
-    opt_rows = fetch_json("https://openapi.taifex.com.tw/v1/DailyMarketReportOpt")
-    txo_today = [
+    opt_rows = get_options_data(tw_now)
+    txo_day = [
         r for r in opt_rows
-        if normalize_date(r.get("Date", "")) == latest_date
-        and r.get("Contract", "").strip() in ("TXO", "臺指選擇權")
-        and r.get("TradingSession", "一般").strip() in ("一般", "")
+        if r["date"] == latest_date
+        and r["contract"] in ("TXO", "臺指選擇權")
+        and r["session"] in ("一般", "Regular", "")
     ]
-    if not txo_today:
-        print("期交所選擇權日報無 TXO 資料")
-        return None
+    if not txo_day:
+        raise RuntimeError(f"無法取得 {latest_date} 期交所 TXO 選擇權未平倉資料")
 
     contract_oi_sum = {}
-    for r in txo_today:
-        cm = r.get("ContractMonth(Week)", "").strip()
-        contract_oi_sum[cm] = contract_oi_sum.get(cm, 0.0) + to_float(r.get("OpenInterest"))
-
+    for r in txo_day:
+        contract_oi_sum[r["month"]] = contract_oi_sum.get(r["month"], 0.0) + r["oi"]
     target_contract = max(contract_oi_sum.items(), key=lambda x: x[1])[0]
 
     strike_oi = {}
-    for r in txo_today:
-        if r.get("ContractMonth(Week)", "").strip() != target_contract:
+    for r in txo_day:
+        if r["month"] != target_contract or r["strike"] <= 0:
             continue
-        k = to_float(r.get("StrikePrice"))
-        if k <= 0:
-            continue
-        strike_oi.setdefault(k, {"call": 0.0, "put": 0.0})
-        cp = r.get("CallPut", "").strip()
-        oi = to_float(r.get("OpenInterest"))
-        if cp in ("買權", "Call"):
-            strike_oi[k]["call"] += oi
-        elif cp in ("賣權", "Put"):
-            strike_oi[k]["put"] += oi
+        strike_oi.setdefault(r["strike"], {"call": 0.0, "put": 0.0})
+        if r["cp"] in ("買權", "Call"):
+            strike_oi[r["strike"]]["call"] += r["oi"]
+        elif r["cp"] in ("賣權", "Put"):
+            strike_oi[r["strike"]]["put"] += r["oi"]
 
     trade_dt = datetime.strptime(latest_date, "%Y%m%d").date()
     dte = estimate_dte(target_contract, trade_dt)
@@ -202,48 +352,60 @@ def build_report() -> str | None:
     b_call_k, b_call_oi = pick_wall(strike_oi, tx_close, 1500, "call")
     b_put_k, b_put_oi = pick_wall(strike_oi, tx_close, 1500, "put")
 
-    # 3. 抓取官方 P/C Ratio
-    pc_ratio = 0.0
-    try:
-        pc_rows = fetch_json("https://openapi.taifex.com.tw/v1/PutCallRatio")
-        pc_match = [r for r in pc_rows if normalize_date(r.get("Date", "")) == latest_date]
-        if pc_match:
-            pc_ratio = to_float(pc_match[0].get("PutCallRatio"))
-    except Exception:
-        pass
-    if pc_ratio == 0.0:
-        tot_c = sum(v["call"] for v in strike_oi.values())
-        tot_p = sum(v["put"] for v in strike_oi.values())
-        pc_ratio = (tot_p / tot_c * 100.0) if tot_c > 0 else 0.0
+    # 早盤模式（08:15 觸發）：結合夜盤收盤與昨日撐壓區間切換判定
+    if is_morning:
+        night_rows = sorted(
+            [
+                r for r in fut_rows
+                if r["contract"] in ("TX", "臺股期貨")
+                and r["session"] in ("盤後", "After-Hours")
+                and r["close"] > 0
+            ],
+            key=lambda x: (x["date"], x["month"])
+        )
+        if not night_rows:
+            if not is_manual:
+                print("無夜盤收盤資料（今日可能休市），略過早盤推播。")
+                return None
+            night_close = tx_close
+        else:
+            latest_night_date = max(r["date"] for r in night_rows)
+            night_day = sorted([r for r in night_rows if r["date"] == latest_night_date], key=lambda x: x["month"])
+            night_close = night_day[0]["close"]
 
-    # 4. 抓取三大法人大台淨未平倉 & 散戶小台多空比
-    inst_rows = fetch_json(
-        "https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
-    )
-    inst_dates = sorted({normalize_date(r.get("Date", "")) for r in inst_rows if r.get("Date")})
-    prev_date = inst_dates[-2] if len(inst_dates) >= 2 and inst_dates[-1] == latest_date else None
+        diff_pts = int(round(night_close - tx_close))
+        above_flip = night_close >= gamma_flip
+        flip_status = "📈 站穩多空分界之上（偏多控盤）" if above_flip else "📉 位於多空分界之下（偏空防守）"
 
-    foreign_tx_net = 0
-    foreign_tx_prev = 0
-    inst_mtx_net = 0
-    for r in inst_rows:
-        d = normalize_date(r.get("Date", ""))
-        c = r.get("Contract", "").strip()
-        trader = r.get("TraderType", "").strip()
-        net_oi = int(round(to_float(r.get("NetOpenInterest"))))
-        if d == latest_date:
-            if c in ("TX", "臺股期貨") and "外資" in trader:
-                foreign_tx_net = net_oi
-            elif c in ("MTX", "小型臺指期貨"):
-                inst_mtx_net += net_oi
-        elif prev_date and d == prev_date and c in ("TX", "臺股期貨") and "外資" in trader:
-            foreign_tx_prev = net_oi
+        if night_close > s_call_k:
+            switch_msg = f"🚀 夜盤已衝破【小區間壓力 {s_call_k:,}】！早盤改看【大區間天花板 {b_call_k:,}】，原小壓力轉為短線支撐。"
+        elif night_close < s_put_k:
+            switch_msg = f"⚠️ 夜盤已跌破【小區間支撐 {s_put_k:,}】！早盤下看【大區間地板 {b_put_k:,}】，原小支撐轉為短線壓力。"
+        else:
+            switch_msg = f"⚖️ 夜盤落在【小區間 {s_put_k:,} ～ {s_call_k:,}】內震盪，開盤觀察區間邊緣突破方向。"
 
-    foreign_tx_diff = foreign_tx_net - foreign_tx_prev if prev_date else 0
+        now_fmt = tw_now.strftime("%Y/%m/%d %H:%M")
+        return (
+            f"🌅 早安！台指期夜盤收盤與今日開盤前戰情 ({now_fmt})\n"
+            f"========================================================\n"
+            f"🌙 夜盤近月收盤：{int(round(night_close)):,}（較昨日盤 {diff_pts:+,} 點）\n"
+            f"🎯 多空分界點 ：{gamma_flip:,} ➡️ {flip_status}\n"
+            f"--------------------------------------------------------\n"
+            f"📢 早盤區間切換判定：\n"
+            f"   {switch_msg}\n"
+            f"--------------------------------------------------------\n"
+            f"🔹 小區間防線：支撐 {s_put_k:,} ～ 壓力 {s_call_k:,}\n"
+            f"🔸 大區間防線：地板 {b_put_k:,} ～ 天花板 {b_call_k:,}\n"
+            f"⚡ 昨日淨 Gamma：{net_gex:+.2f} 億（距離結算 {dte} 天）\n"
+            f"========================================================"
+        )
+
+    # 盤後模式（16:30 觸發）：完整明日多空分界點與 ±600 / ±1,500 撐壓報告
+    pc_ratio = get_pc_ratio(latest_date, tw_now, strike_oi)
+    foreign_tx_net, foreign_tx_diff, inst_mtx_net = get_institutional_futures(latest_date, tw_now)
     retail_mtx_net = -inst_mtx_net
     retail_ratio = (retail_mtx_net / mtx_total_oi * 100.0) if mtx_total_oi > 0 else 0.0
 
-    # 5. 組合判讀文字與報表格式
     above_flip = tx_close >= gamma_flip
     status_line = (
         f"📈 目前收盤在分界點【之上】，格局偏多控盤（收盤 {int(round(tx_close)):,}）"
@@ -262,7 +424,7 @@ def build_report() -> str | None:
     )
     date_fmt = f"{latest_date[:4]}/{latest_date[4:6]}/{latest_date[6:8]}"
 
-    msg = (
+    return (
         f"🎯 【明日明確多空分界點】：{gamma_flip:,}\n"
         f"👉 判定狀態：{status_line}\n"
         f"📌 分界依據：Gamma Flip（造市商正負 Gamma 翻轉臨界點）\n"
@@ -284,7 +446,6 @@ def build_report() -> str | None:
         f"🐑 散戶小台多空比 ：{retail_ratio:+.1f}%（散戶淨部位 {retail_mtx_net:,} 口）\n"
         f"📅 基準日期：{date_fmt}｜鎖定契約：{target_contract}"
     )
-    return msg
 
 
 def push_line_message(text: str) -> None:
@@ -316,7 +477,8 @@ def push_line_message(text: str) -> None:
         method="POST"
     )
     with urllib.request.urlopen(req, context=ctx, timeout=15) as resp:
-        print("LINE 推播成功，狀態碼：", resp.status)
+        body = resp.read().decode("utf-8", errors="ignore")
+        print(f"LINE 推播成功，狀態碼：{resp.status}，回應：{body}")
 
 
 if __name__ == "__main__":
