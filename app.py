@@ -16,8 +16,6 @@ from swing_diag_engine import diagnose_stock
 st.set_page_config(page_title="台股全方位量化分析儀表板", layout="wide")
 st.title("📊 台股量化與籌碼分析系統")
 
-
-
 ctx = ssl._create_unverified_context()
 
 SECTOR_GROUPS = {
@@ -106,25 +104,6 @@ with tab1:
         margin: 10px 0 6px 0;
         letter-spacing: 0.3px;
     }
-    /* 機構風極簡標籤（取代刺眼亮紅色 multiselect） */
-    section[data-testid="stSidebar"] span[data-baseweb="tag"] {
-        background-color: #FFFFFF !important;
-        border: 1px solid #CBD5E1 !important;
-        border-left: 3px solid #285B5A !important;
-        border-radius: 4px !important;
-        color: #152834 !important;
-        font-size: 12px !important;
-        font-weight: 600 !important;
-        padding: 2px 6px !important;
-        margin: 2px !important;
-    }
-    section[data-testid="stSidebar"] span[data-baseweb="tag"] svg {
-        fill: #64748B !important;
-    }
-    section[data-testid="stSidebar"] span[data-baseweb="tag"] svg:hover {
-        fill: #9F3542 !important;
-    }
-    /* 側邊欄按鈕統一為機構深海藍 */
     section[data-testid="stSidebar"] div.stButton > button {
         background-color: #152834 !important;
         color: #FFFFFF !important;
@@ -139,7 +118,6 @@ with tab1:
         background-color: #285B5A !important;
         color: #FFFFFF !important;
     }
-    /* 滑桿與勾選框統一為深青綠 #285B5A */
     section[data-testid="stSidebar"] div[data-baseweb="slider"] div[role="slider"] {
         background-color: #285B5A !important;
         border-color: #285B5A !important;
@@ -176,7 +154,8 @@ with tab1:
         with open(wl_file, "w", encoding="utf-8") as wf:
             json.dump(saved_codes, wf, ensure_ascii=False)
 
-    st.sidebar.markdown("<div class='sb-sec-label'>新增追蹤標的</div>", unsafe_allow_html=True)
+    # --- 1. 新增追蹤標的區塊 ---
+    st.sidebar.markdown("<div class='sb-sec-label'>➕ 新增追蹤標的</div>", unsafe_allow_html=True)
     c_add1, c_add2 = st.sidebar.columns([2.1, 1], gap="small")
     new_code_in = c_add1.text_input("輸入代號", placeholder="代號如 2454", label_visibility="collapsed")
     if c_add2.button("+ 新增", use_container_width=True):
@@ -189,20 +168,30 @@ with tab1:
                 json.dump(saved_codes, wf, ensure_ascii=False)
             st.rerun()
 
-    st.sidebar.markdown(f"<div class='sb-sec-label'>追蹤清單（共 {len(saved_codes)} 檔 · 點 × 移除）</div>", unsafe_allow_html=True)
-    label_map = {f"{c} {stock_names.get(c, '')}".strip(): c for c in saved_codes}
-    all_labels = list(label_map.keys())
-    selected_labels = st.sidebar.multiselect(
-        "追蹤清單",
-        options=all_labels,
-        default=all_labels,
-        label_visibility="collapsed"
-    )
-    raw_codes = [label_map[lbl] for lbl in selected_labels]
-    if raw_codes != saved_codes:
+    # --- 2. 自由增減的追蹤清單管理（帶刪除按鈕） ---
+    st.sidebar.markdown(f"<div class='sb-sec-label'>📋 追蹤清單管理（共 {len(saved_codes)} 檔）</div>", unsafe_allow_html=True)
+    codes_to_remove = []
+    for code in list(saved_codes):
+        c_item, c_del = st.sidebar.columns([3, 1], gap="small")
+        cname = stock_names.get(code, "")
+        c_item.markdown(f"<div style='font-size:12.5px; padding-top:6px; color:#1E293B;'><b>{code}</b> {cname}</div>", unsafe_allow_html=True)
+        if c_del.button("刪除", key=f"del_wl_{code}", use_container_width=True):
+            codes_to_remove.append(code)
+
+    if codes_to_remove:
+        saved_codes = [c for c in saved_codes if c not in codes_to_remove]
         with open(wl_file, "w", encoding="utf-8") as wf:
-            json.dump(raw_codes, wf, ensure_ascii=False)
+            json.dump(saved_codes, wf, ensure_ascii=False)
         st.rerun()
+
+    raw_codes = saved_codes
+
+    st.sidebar.markdown("<hr style='border:none; border-top:1px solid #E2E8F0; margin:12px 0;'>", unsafe_allow_html=True)
+
+    # --- 3. 新增：未追蹤個股臨時快速檢視輸入框 ---
+    st.sidebar.markdown("<div class='sb-sec-label'>🔍 臨時個股快速檢視（不存入清單）</div>", unsafe_allow_html=True)
+    temp_code_in = st.sidebar.text_input("輸入未追蹤代號", placeholder="例如 2330", label_visibility="collapsed")
+    temp_codes = [x.strip() for x in temp_code_in.replace("，", ",").split(",") if x.strip()]
 
     st.sidebar.markdown("<hr style='border:none; border-top:1px solid #E2E8F0; margin:12px 0;'>", unsafe_allow_html=True)
     show_code = st.sidebar.checkbox("圖表標籤同時顯示代號", value=False)
@@ -216,7 +205,9 @@ with tab1:
         st.cache_data.clear()
         os.system("/usr/bin/python3 daily_fetch.py")
         st.rerun()
-    all_symbols = ["^TWII"] + [c + ".TW" for c in raw_codes] + [c + ".TWO" for c in raw_codes]
+
+    combined_codes = list(dict.fromkeys(raw_codes + temp_codes))
+    all_symbols = ["^TWII"] + [c + ".TW" for c in combined_codes] + [c + ".TWO" for c in combined_codes]
 
     def fetch_market_data(syms):
         query_syms = list(dict.fromkeys(["^TWII", "0050.TW"] + syms))
@@ -240,7 +231,6 @@ with tab1:
     mkt_ret = mkt_close.pct_change(period_days).dropna() * 100
     latest_date_str = mkt_close.index[-1].strftime("%Y/%m/%d") if not mkt_close.empty else ""
 
-    # --- 機構級深色頂部橫幅 + 純白卡片樣式 ---
     st.markdown(f"""
     <style>
     .inst-banner {{
@@ -315,7 +305,6 @@ with tab1:
     <div class="inst-note">橫軸為相對大盤報酬差（%），縱軸為 60 日標準化量能動能（OBV Z-Score）。右上淡紅區為強勢多頭，左下淡綠區為弱勢整理。</div>
     """, unsafe_allow_html=True)
 
-    # --- 計算 10 大板塊族群數據 ---
     sector_groups = {
         "半導體權值": ["2330.TW", "2454.TW", "3711.TW", "2303.TW"],
         "AI伺服器": ["2317.TW", "2382.TW", "3231.TW", "6669.TW"],
@@ -362,10 +351,9 @@ with tab1:
             avg_obv = sum(obv_list) / len(obv_list)
             sec_points.append({"name": s_name, "rs": avg_rs, "obv": avg_obv})
 
-    # --- 計算追蹤個股數據 ---
     stock_trajectories = []
     strong_alerts, weak_alerts, summary_rows = [], [], []
-    for code in raw_codes:
+    for code in combined_codes:
         sym = f"{code}.TW" if f"{code}.TW" in close.columns and not close[f"{code}.TW"].dropna().empty else (f"{code}.TWO" if f"{code}.TWO" in close.columns else None)
         if not sym or close[sym].dropna().empty:
             continue
@@ -381,7 +369,9 @@ with tab1:
 
         recent = df_stock.tail(trail_days)
         cname = stock_names.get(code, code)
-        display_label = f"{code} {cname}" if (show_code and cname != code) else cname
+        is_temp = code in temp_codes and code not in raw_codes
+        label_prefix = "🔍[臨時] " if is_temp else ""
+        display_label = label_prefix + (f"{code} {cname}" if (show_code and cname != code) else cname)
         latest = recent.iloc[-1]
         stock_trajectories.append({"label": display_label, "recent": recent, "latest": latest})
 
@@ -390,23 +380,23 @@ with tab1:
             return 1 if r > 0 and o > 0 else 2 if r <= 0 and o > 0 else 3 if r <= 0 and o <= 0 else 4
         pn, cn = qnum(recent.iloc[0]["RS"], recent.iloc[0]["OBV_Z"]), qnum(latest["RS"], latest["OBV_Z"])
         shift = f"Q{pn} ➡️ Q{cn}" if pn != cn else f"持續在 Q{cn}"
-        if pn in [3, 4] and cn in [1, 2]:
-            strong_alerts.append(f"🟢 **{code} {cname}** ({shift})")
-        elif pn in [1, 2] and cn in [3, 4]:
-            weak_alerts.append(f"🔴 **{code} {cname}** ({shift})")
-        elif pn == 3 and cn == 2:
-            strong_alerts.append(f"🟡 **{code} {cname}** (Q3 ➡️ Q2 醞釀轉強)")
+        if not is_temp:
+            if pn in [3, 4] and cn in [1, 2]:
+                strong_alerts.append(f"🟢 **{code} {cname}** ({shift})")
+            elif pn in [1, 2] and cn in [3, 4]:
+                weak_alerts.append(f"🔴 **{code} {cname}** ({shift})")
+            elif pn == 3 and cn == 2:
+                strong_alerts.append(f"🟡 **{code} {cname}** (Q3 ➡️ Q2 醞釀轉強)")
 
         chip = inst_data.get(code, {"外資(張)": 0, "投信(張)": 0, "三大法人合計(張)": 0})
         summary_rows.append({
-            "代號": code, "名稱": cname, "市場": mkt_type,
+            "代號": code + (" (臨時)" if is_temp else ""), "名稱": cname, "市場": mkt_type,
             f"{period_days}日RS(%)": round(latest["RS"], 2),
             "OBV動能": round(latest["OBV_Z"], 2),
             "目前象限": quadrant, "軌跡變化": shift,
             "外資(張)": chip["外資(張)"], "投信(張)": chip["投信(張)"], "法人合計(張)": chip["三大法人合計(張)"]
         })
 
-    # --- 共用機構極簡四象限樣式函式 ---
     def apply_inst_quadrant_style(fig_obj, x_vals, y_vals, q_counts):
         max_x = max([abs(float(v)) for v in x_vals] + [3.0]) * 1.25
         max_y = max([abs(float(v)) for v in y_vals] + [1.5]) * 1.25
@@ -414,10 +404,8 @@ with tab1:
         max_y = round(max_y, 1)
         tot = sum(q_counts.values())
 
-        # 僅右上淡粉紅、左下淡薄荷綠，其餘純白
         fig_obj.add_shape(type="rect", x0=0, x1=max_x, y0=0, y1=max_y, fillcolor="#F8E8EA", line_width=0, layer="below")
         fig_obj.add_shape(type="rect", x0=-max_x, x1=0, y0=-max_y, y1=0, fillcolor="#E8F1EE", line_width=0, layer="below")
-        # 精緻外框線與中心十字軸
         fig_obj.add_shape(type="rect", x0=-max_x, x1=max_x, y0=-max_y, y1=max_y, line=dict(color="#CBD5E1", width=1), fillcolor="rgba(0,0,0,0)", layer="below")
         fig_obj.add_shape(type="line", x0=-max_x, x1=max_x, y0=0, y1=0, line=dict(color="#94A3B8", width=1.2), layer="below")
         fig_obj.add_shape(type="line", x0=0, x1=0, y0=-max_y, y1=max_y, line=dict(color="#94A3B8", width=1.2), layer="below")
@@ -461,7 +449,6 @@ with tab1:
             )
         )
 
-    # --- 上下全寬純白卡片佈局 ---
     if True:
         with st.container(border=True):
             st.markdown("<div style='font-size:17px; font-weight:700; color:#1E293B; margin-bottom:2px;'>主流板塊 ｜ 相對大盤強弱分佈</div>", unsafe_allow_html=True)
@@ -501,8 +488,8 @@ with tab1:
     st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
     if True:
         with st.container(border=True):
-            st.markdown(f"<div style='font-size:17px; font-weight:700; color:#1E293B; margin-bottom:2px;'>追蹤個股 ｜ {trail_days}日軌跡與籌碼動能</div>", unsafe_allow_html=True)
-            st.markdown("<div style='font-size:12px; color:#64748B; margin-bottom:6px;'>籌碼動能 (Z-Score)</div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='font-size:17px; font-weight:700; color:#1E293B; margin-bottom:2px;'>追蹤個股與臨時檢視 ｜ {trail_days}日軌跡與籌碼動能</div>", unsafe_allow_html=True)
+            st.markdown("<div style='font-size:12px; color:#64748B; margin-bottom:6px;'>籌碼動能 (Z-Score) ｜ 🔍 標記為臨時檢視個股</div>", unsafe_allow_html=True)
             if stock_trajectories:
                 fig_stk = go.Figure()
                 q_cnt_stk = {1: 0, 2: 0, 3: 0, 4: 0}
@@ -512,25 +499,26 @@ with tab1:
                     lat = item["latest"]
                     all_x_stk.extend(rec["RS"].tolist())
                     all_y_stk.extend(rec["OBV_Z"].tolist())
+                    is_t = "🔍[臨時]" in item["label"]
                     if lat["RS"] > 0 and lat["OBV_Z"] > 0:
                         q_cnt_stk[1] += 1
-                        dot_col = "#9F3542"
-                        line_col = "rgba(159, 53, 66, 0.35)"
+                        dot_col = "#D97706" if is_t else "#9F3542"
+                        line_col = "rgba(217, 119, 6, 0.45)" if is_t else "rgba(159, 53, 66, 0.35)"
                     elif lat["RS"] <= 0 and lat["OBV_Z"] > 0:
                         q_cnt_stk[2] += 1
-                        dot_col = "#285B5A"
-                        line_col = "rgba(40, 91, 90, 0.35)"
+                        dot_col = "#D97706" if is_t else "#285B5A"
+                        line_col = "rgba(217, 119, 6, 0.45)" if is_t else "rgba(40, 91, 90, 0.35)"
                     elif lat["RS"] <= 0 and lat["OBV_Z"] <= 0:
                         q_cnt_stk[3] += 1
-                        dot_col = "#285B5A"
-                        line_col = "rgba(40, 91, 90, 0.35)"
+                        dot_col = "#D97706" if is_t else "#285B5A"
+                        line_col = "rgba(217, 119, 6, 0.45)" if is_t else "rgba(40, 91, 90, 0.35)"
                     else:
                         q_cnt_stk[4] += 1
-                        dot_col = "#3B5B70"
-                        line_col = "rgba(59, 91, 112, 0.35)"
+                        dot_col = "#D97706" if is_t else "#3B5B70"
+                        line_col = "rgba(217, 119, 6, 0.45)" if is_t else "rgba(59, 91, 112, 0.35)"
 
                     n_pts = len(rec)
-                    m_sizes = [4] * (n_pts - 1) + [9] if n_pts > 1 else [9]
+                    m_sizes = [4] * (n_pts - 1) + [10 if is_t else 9] if n_pts > 1 else [10 if is_t else 9]
                     fig_stk.add_trace(go.Scatter(
                         x=rec["RS"], y=rec["OBV_Z"],
                         mode="lines+markers+text",
@@ -539,13 +527,13 @@ with tab1:
                         hovertemplate="<b>%{fullData.name}</b><br>日期：%{customdata}<extra></extra>",
                         text=[""] * (n_pts - 1) + [item["label"]],
                         textposition="top center",
-                        textfont=dict(size=11, color="#334155"),
-                        marker=dict(size=m_sizes, color=dot_col, line=dict(width=1, color="white")),
-                        line=dict(width=1.5, color=line_col)
+                        textfont=dict(size=11, color="#B45309" if is_t else "#334155"),
+                        marker=dict(size=m_sizes, color=dot_col, symbol="diamond" if is_t else "circle", line=dict(width=1, color="white")),
+                        line=dict(width=1.8 if is_t else 1.5, color=line_col, dash="dash" if is_t else "solid")
                     ))
                 apply_inst_quadrant_style(fig_stk, all_x_stk, all_y_stk, q_cnt_stk)
                 st.plotly_chart(fig_stk, use_container_width=True)
-                st.markdown(f"<div style='display:flex; justify-content:space-between; font-size:12px; color:#64748B; margin-top:-6px;'><span>追蹤個股 {len(stock_trajectories)} 檔 ｜ 強勢多頭 {q_cnt_stk[1]} 檔</span><span>相對大盤報酬 (%)</span></div>", unsafe_allow_html=True)
+                st.markdown(f"<div style='display:flex; justify-content:space-between; font-size:12px; color:#64748B; margin-top:-6px;'><span>顯示標的總計 {len(stock_trajectories)} 檔 ｜ 強勢多頭 {q_cnt_stk[1]} 檔</span><span>相對大盤報酬 (%)</span></div>", unsafe_allow_html=True)
 
     st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
     c1, c2 = st.columns(2)
@@ -555,7 +543,7 @@ with tab1:
         st.error("**📉 轉弱警訊**\n\n" + ("\n\n".join(weak_alerts) if weak_alerts else "暫無明顯轉弱"))
 
     if summary_rows:
-        st.subheader("📋 追蹤個股量化與三大法人買賣超明細")
+        st.subheader("📋 追蹤與臨時個股量化與三大法人買賣超明細")
         st.dataframe(pd.DataFrame(summary_rows), width="stretch", hide_index=True)
 
 with tab2:
@@ -649,7 +637,7 @@ with tab3:
         "AVGO": ("ASIC 客製化晶片／高階 CCL 與載板", ["3661.TW", "3443.TW", "2383.TW", "1303.TW", "3037.TW", "8046.TW"]),
         "MRVL": ("邁威爾高速光通訊／矽光子 CPO", ["3081.TWO", "4979.TWO", "3163.TWO", "3363.TWO", "2345.TW"]),
         "MU": ("DRAM / NAND 記憶體與封測", ["2408.TW", "8299.TWO", "3260.TWO", "2344.TW", "2449.TW"]),
-        "COHR": ("CPO 光通訊雷射與光收發模組", ["3081.TWO", "4979.TWO", "3450.TW", "6442.TW", "3163.TWO"]),
+        "COHR": ("CPO 光通訊雷射與光收發模組", ["3081.TWO", "4979.TWO", "3450.TWO", "6442.TW", "3163.TWO"]),
         "VRT": ("AI 伺服器散熱與重電電源管理", ["3017.TW", "3324.TWO", "2308.TW", "1519.TW", "1513.TW"]),
         "RKLB": ("SpaceX 低軌衛星／射頻 PA／衛星板", ["3105.TWO", "3491.TWO", "2313.TW", "6285.TW", "2312.TW"])
     }
@@ -660,7 +648,7 @@ with tab3:
         "1303.TW": "南亞(CCL/塑化)", "1301.TW": "台塑", "6505.TW": "台塑化", "2603.TW": "長榮", "2609.TW": "陽明",
         "3131.TWO": "弘塑", "3583.TW": "辛耘", "6187.TWO": "萬潤", "3680.TWO": "家登",
         "3017.TW": "奇鋐", "3324.TWO": "雙鴻", "2368.TW": "金像電",
-        "3008.TW": "大立光", "3105.TWO": "穩懋", "4958.TW": "臻鼎-KY", "3081.TWO": "聯亞", "2474.TW": "可成",
+        "3008.TW": "大立光", "3105.TWO": "穩懋", "4958.TW": "臻鼎-KY", "2313.TW": "金像電", "2474.TW": "可成",
         "6669.TW": "緯穎", "3406.TW": "玉晶光", "3665.TW": "貿聯-KY", "1536.TW": "和大", "3019.TW": "亞光", "2049.TW": "上銀",
         "3661.TW": "世芯-KY", "3443.TW": "創意", "2383.TW": "台光電", "3037.TW": "欣興", "8046.TW": "南電",
         "3081.TWO": "聯亞", "4979.TWO": "華星光", "3163.TWO": "波若威", "3363.TWO": "上詮", "2345.TW": "智邦",
@@ -698,11 +686,10 @@ with tab3:
                         st.metric(label=name, value="載入中", delta="0.00%")
                     is_sel = (st.session_state["selected_us_sym"] == sym)
                     btn_label = "▼ 展開中" if is_sel else "台股供應鏈"
-                    if st.button(btn_label, key=f"us_btn_{sym}", width="stretch", type="primary" if is_sel else "secondary"):
+                    if st.button(btn_label, key=f"us_btn_{sym}", use_container_width=True, type="primary" if is_sel else "secondary"):
                         st.session_state["selected_us_sym"] = sym
                         st.rerun()
 
-    # 展開對應的台股供應鏈即時報價面板
     sel_sym = st.session_state["selected_us_sym"]
     if sel_sym in supply_chain_map:
         group_title, tw_list = supply_chain_map[sel_sym]
@@ -756,7 +743,6 @@ with tab4:
                 continue
 
             with st.expander(f"【{res['stock_id']}】收盤 {res['close']} ({res['date']}) ｜ {res['verdict']}", expanded=True):
-                # 診斷指標卡片
                 c1, c2, c3 = st.columns(3)
                 card_style = "background:#151e32; border:1px solid #1e293b; border-radius:10px; padding:12px 14px;"
                 with c1:
@@ -773,66 +759,63 @@ with tab4:
                 )
 
                 cdf = res["chart_df"]
-                dates_str = cdf.index.strftime("%m-%d") # 轉為 MM-DD 格式，乾淨不冗長
+                dates_str = cdf.index.strftime("%m-%d")
                 nz_th = res["near_zero_threshold"]
 
-                # 柱狀體顏色判定：紅柱、綠柱、白柱
                 bar_colors = [
                     "rgba(229, 231, 235, 0.75)" if abs(v) <= nz_th
-                    else ("rgba(239, 68, 68, 0.85)" if v > 0 else "rgba(16, 185, 129, 0.85)")
+                    else ("rgba(239, 68, 68, 0.75)" if v > 0 else "rgba(16, 185, 129, 0.75)")
                     for v in cdf["OBV_Hist"].fillna(0)
                 ]
 
-                # 建立上下雙子圖 (上圖收盤價，下圖 OBV 雙線與柱狀體)
                 fig = make_subplots(
                     rows=2, cols=1,
                     shared_xaxes=True,
-                    vertical_spacing=0.08,
+                    vertical_spacing=0.06,
                     row_heights=[0.38, 0.62],
-                    specs=[[{}], [{"secondary_y": True}]],
-                    subplot_titles=("📈 近 60 交易日收盤價走勢", "📊 OBV 雙線 + 柱狀體動能圖 (近 60 交易日)")
+                    specs=[[{"secondary_y": False}], [{"secondary_y": True}]],
                 )
 
                 price_line_col = "#f87171" if res["blue_above_yellow"] else "#34d399"
-                price_fill_col = "rgba(239, 68, 68, 0.12)" if res["blue_above_yellow"] else "rgba(16, 185, 129, 0.12)"
+                price_fill_col = "rgba(239, 68, 68, 0.15)" if res["blue_above_yellow"] else "rgba(16, 185, 129, 0.15)"
 
-                # 上圖：收盤價走勢
                 fig.add_trace(
                     go.Scatter(
                         x=dates_str, y=cdf["Close"],
                         name="收盤價", mode="lines",
-                        line=dict(color=price_line_col, width=2.2),
-                        fill="tozeroy", fillcolor=price_fill_col
+                        line=dict(color=price_line_col, width=2),
+                        fill="tozeroy", fillcolor=price_fill_col,
+                        hovertemplate="收盤價: %{y:.2f} 元<extra></extra>"
                     ),
                     row=1, col=1
                 )
 
-                # 下圖副軸：紅綠動態柱狀體
                 fig.add_trace(
                     go.Bar(
                         x=dates_str, y=cdf["OBV_Hist"],
-                        name="動態柱狀體",
-                        marker_color=bar_colors
+                        name="柱狀體 (OBV-MA20)",
+                        marker_color=bar_colors,
+                        hovertemplate="柱體數值: %{y:,.0f}<extra></extra>"
                     ),
                     row=2, col=1, secondary_y=True
                 )
 
-                # 下圖主軸：OBV 藍線
                 fig.add_trace(
                     go.Scatter(
                         x=dates_str, y=cdf["OBV"],
                         name="OBV 藍線", mode="lines",
-                        line=dict(color="#38bdf8", width=2)
+                        line=dict(color="#38bdf8", width=2),
+                        hovertemplate="OBV: %{y:,.0f}<extra></extra>"
                     ),
                     row=2, col=1, secondary_y=False
                 )
 
-                # 下圖主軸：OBV 20日黃色虛線均線
                 fig.add_trace(
                     go.Scatter(
                         x=dates_str, y=cdf["OBV_MA20"],
                         name="20日均線(黃)", mode="lines",
-                        line=dict(color="#facc15", width=1.8, dash="dash")
+                        line=dict(color="#facc15", width=1.8, dash="dash"),
+                        hovertemplate="20日均線: %{y:,.0f}<extra></extra>"
                     ),
                     row=2, col=1, secondary_y=False
                 )
@@ -841,18 +824,23 @@ with tab4:
                     height=520,
                     paper_bgcolor="#0d1321",
                     plot_bgcolor="#0d1321",
-                    font=dict(color="#e2e8f0", size=11),
-                    margin=dict(l=16, r=16, t=45, b=16),
+                    font=dict(color="#e2e8f0", size=11, family="Inter, sans-serif"),
+                    margin=dict(l=16, r=16, t=20, b=16),
                     hovermode="x unified",
                     legend=dict(
                         orientation="h",
-                        yanchor="bottom", y=1.04,
-                        xanchor="center", x=0.5
+                        yanchor="bottom", y=1.02,
+                        xanchor="left", x=0.0,
+                        bgcolor="rgba(13, 19, 33, 0.8)",
+                        bordercolor="rgba(51, 65, 85, 0.5)",
+                        borderwidth=1
                     )
                 )
-                fig.update_xaxes(showgrid=False, tickangle=0, nticks=10)
-                fig.update_yaxes(gridcolor="rgba(148,163,184,0.1)", side="right", row=1, col=1)
-                fig.update_yaxes(gridcolor="rgba(148,163,184,0.1)", side="right", row=2, col=1, secondary_y=False)
+
+                common_grid = "rgba(148, 163, 184, 0.1)"
+                fig.update_xaxes(showgrid=False, tickangle=0, nticks=8, color="#94a3b8")
+                fig.update_yaxes(gridcolor=common_grid, side="right", color="#94a3b8", row=1, col=1)
+                fig.update_yaxes(gridcolor=common_grid, side="right", color="#94a3b8", row=2, col=1, secondary_y=False)
                 fig.update_yaxes(showgrid=False, showticklabels=False, row=2, col=1, secondary_y=True)
 
                 st.plotly_chart(fig, use_container_width=True)
