@@ -11,14 +11,16 @@ from zoneinfo import ZoneInfo
 
 ctx = ssl._create_unverified_context()
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-    "Accept": "*/*",
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+    "Referer": "https://www.taifex.com.tw/cht/3/dlFutDailyMarketView",
 }
 
 
 def fetch_json(url: str) -> list:
     req = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
+    with urllib.request.urlopen(req, context=ctx, timeout=15) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -32,7 +34,16 @@ def fetch_taifex_csv(url: str, form_data: dict) -> list[dict]:
     if len(lines) < 2:
         return []
     reader = csv.DictReader(io.StringIO("\n".join(lines)))
-    return [{(k or "").strip(): (v or "").strip() for k, v in row.items()} for row in reader]
+    cleaned = []
+    for row in reader:
+        item = {}
+        for k, v in row.items():
+            if k is None:
+                continue
+            val_str = " ".join(str(x) for x in v) if isinstance(v, list) else str(v or "")
+            item[str(k).strip()] = val_str.strip()
+        cleaned.append(item)
+    return cleaned
 
 
 def to_float(val, default=0.0) -> float:
@@ -125,7 +136,6 @@ def pick_wall(strike_oi: dict, close_price: float, band: int, side: str) -> tupl
 
 
 def get_futures_data(tw_now: datetime) -> list[dict]:
-    """取得近期期貨日行情（優先 OpenAPI，失敗自動改抓期交所 CSV）"""
     rows = []
     try:
         raw = fetch_json("https://openapi.taifex.com.tw/v1/DailyMarketReportFut")
@@ -162,7 +172,6 @@ def get_futures_data(tw_now: datetime) -> list[dict]:
 
 
 def get_options_data(tw_now: datetime) -> list[dict]:
-    """取得近期選擇權日行情（優先 OpenAPI，失敗自動改抓期交所 CSV）"""
     rows = []
     try:
         raw = fetch_json("https://openapi.taifex.com.tw/v1/DailyMarketReportOpt")
@@ -231,7 +240,6 @@ def get_pc_ratio(latest_date: str, tw_now: datetime, strike_oi: dict) -> float:
 
 
 def get_institutional_futures(latest_date: str, tw_now: datetime) -> tuple[int, int, int]:
-    """回傳 (外資大台淨未平倉, 外資大台單日增減, 法人小台淨未平倉總和)"""
     parsed = []
     try:
         raw = fetch_json(
@@ -352,7 +360,6 @@ def build_report() -> str | None:
     b_call_k, b_call_oi = pick_wall(strike_oi, tx_close, 1500, "call")
     b_put_k, b_put_oi = pick_wall(strike_oi, tx_close, 1500, "put")
 
-    # 早盤模式（08:15 觸發）：結合夜盤收盤與昨日撐壓區間切換判定
     if is_morning:
         night_rows = sorted(
             [
@@ -400,7 +407,6 @@ def build_report() -> str | None:
             f"========================================================"
         )
 
-    # 盤後模式（16:30 觸發）：完整明日多空分界點與 ±600 / ±1,500 撐壓報告
     pc_ratio = get_pc_ratio(latest_date, tw_now, strike_oi)
     foreign_tx_net, foreign_tx_diff, inst_mtx_net = get_institutional_futures(latest_date, tw_now)
     retail_mtx_net = -inst_mtx_net
