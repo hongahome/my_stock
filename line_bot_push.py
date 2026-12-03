@@ -41,16 +41,16 @@ def fetch_taifex_csv(url: str, form_data: dict) -> list[dict]:
             if k is None:
                 continue
             val_str = " ".join(str(x) for x in v) if isinstance(v, list) else str(v or "")
-            item[str(k).strip()] = val_str.strip()
+            item[str(k).strip().lstrip("\ufeff")] = val_str.strip()
         cleaned.append(item)
     return cleaned
 
 
 def get_col(row: dict, keywords: tuple[str, ...], default: str = "") -> str:
-    """依關鍵字模糊匹配 CSV 欄位名稱，避免全半形或微調字眼導致漏抓"""
-    for k, v in row.items():
-        if any(kw in k for kw in keywords):
-            return v
+    for kw in keywords:
+        for k, v in row.items():
+            if kw in k:
+                return v
     return default
 
 
@@ -133,7 +133,6 @@ def find_gamma_flip(close_price: float, strike_oi: dict, t_years: float) -> int:
 
 
 def pick_wall(strike_oi: dict, close_price: float, band: int, side: str) -> tuple[int, int]:
-    """在收盤價上下 band 點區間內找出最大未平倉壓力（Call）或支撐（Put）"""
     candidates = [(k, v[side]) for k, v in strike_oi.items() if abs(k - close_price) <= band]
     if not candidates:
         candidates = [(k, v[side]) for k, v in strike_oi.items()]
@@ -213,8 +212,6 @@ def get_options_data(tw_now: datetime) -> list[dict]:
             "https://www.taifex.com.tw/cht/3/optDataDown",
             {"down_type": "1", "commodity_id": "TXO", "queryStartDate": start_s, "queryEndDate": end_s},
         )
-        if csv_rows:
-            print(f"選擇權 CSV 欄位：{list(csv_rows[0].keys())}")
         for r in csv_rows:
             rows.append({
                 "date": normalize_date(get_col(r, ("交易日期", "日期"))),
@@ -321,13 +318,13 @@ def build_report() -> str | None:
         and r["close"] > 0
     ]
     if not tx_reg:
-        raise RuntimeError("無法取得期交所 TX 期貨收盤資料（OpenAPI 與 CSV 皆無資料）")
+        raise RuntimeError("無法取得期交所 TX 期貨收盤資料")
 
     latest_date = max(r["date"] for r in tx_reg)
     print(f"目前模式：{'早盤快報' if is_morning else '盤後撐壓'}｜期交所最新交易日：{latest_date}｜今日：{today_str}")
 
     if (not is_morning) and (not is_manual) and latest_date != today_str:
-        print(f"排程檢查：最新交易日 {latest_date} 非今日 {today_str}（休市或尚未更新），略過推播。")
+        print(f"排程檢查：最新交易日 {latest_date} 非今日 {today_str}，略過推播。")
         return None
 
     tx_day_rows = sorted(
@@ -344,15 +341,15 @@ def build_report() -> str | None:
     )
 
     opt_rows = get_options_data(tw_now)
-    txo_all_day = [
-        r for r in opt_rows
-        if r["date"] == latest_date
-        and ("TXO" in r["contract"] or "選擇權" in r["contract"])
-    ]
-    txo_day = [r for r in txo_all_day if is_regular_session(r["session"])] or txo_all_day
+    # 鎖定有效履約價資料，若 latest_date 尚未對上則自動取選擇權最新交易日
+    valid_opt = [r for r in opt_rows if r["strike"] > 0 and r["date"]]
+    if not valid_opt:
+        sample = opt_rows[0] if opt_rows else {}
+        raise RuntimeError(f"選擇權欄位解析異常，首筆樣本：{sample}")
 
-    if not txo_day:
-        raise RuntimeError(f"無法取得 {latest_date} 期交所 TXO 選擇權未平倉資料（總筆數：{len(opt_rows)}）")
+    opt_date = latest_date if any(r["date"] == latest_date for r in valid_opt) else max(r["date"] for r in valid_opt)
+    txo_all_day = [r for r in valid_opt if r["date"] == opt_date]
+    txo_day = [r for r in txo_all_day if is_regular_session(r["session"])] or txo_all_day
 
     contract_oi_sum = {}
     for r in txo_day:
@@ -369,7 +366,7 @@ def build_report() -> str | None:
         elif r["cp"] in ("賣權", "Put"):
             strike_oi[r["strike"]]["put"] += r["oi"]
 
-    trade_dt = datetime.strptime(latest_date, "%Y%m%d").date()
+    trade_dt = datetime.strptime(opt_date, "%Y%m%d").date()
     dte = estimate_dte(target_contract, trade_dt)
     t_years = max(dte, 1) / 252.0
 
@@ -393,7 +390,7 @@ def build_report() -> str | None:
         )
         if not night_rows:
             if not is_manual:
-                print("無夜盤收盤資料（今日可能休市），略過早盤推播。")
+                print("無夜盤收盤資料，略過早盤推播。")
                 return None
             night_close = tx_close
         else:
@@ -428,8 +425,8 @@ def build_report() -> str | None:
             f"========================================================"
         )
 
-    pc_ratio = get_pc_ratio(latest_date, tw_now, strike_oi)
-    foreign_tx_net, foreign_tx_diff, inst_mtx_net = get_institutional_futures(latest_date, tw_now)
+    pc_ratio = get_pc_ratio(opt_date, tw_now, strike_oi)
+    foreign_tx_net, foreign_tx_diff, inst_mtx_net = get_institutional_futures(opt_date, tw_now)
     retail_mtx_net = -inst_mtx_net
     retail_ratio = (retail_mtx_net / mtx_total_oi * 100.0) if mtx_total_oi > 0 else 0.0
 
@@ -449,7 +446,7 @@ def build_report() -> str | None:
         if net_gex >= 0
         else f"{net_gex:+.2f} 億｜負 Gamma（波動放大易出趨勢）"
     )
-    date_fmt = f"{latest_date[:4]}/{latest_date[4:6]}/{latest_date[6:8]}"
+    date_fmt = f"{opt_date[:4]}/{opt_date[4:6]}/{opt_date[6:8]}"
 
     return (
         f"🎯 【明日明確多空分界點】：{gamma_flip:,}\n"
