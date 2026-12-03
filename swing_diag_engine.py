@@ -2,7 +2,12 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import requests
+import urllib3
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
 
 def fetch_price_data(stock_id: str, period: str = "6mo") -> tuple[pd.DataFrame, str]:
     """自動判斷上市 (.TW) 或上櫃 (.TWO) 並抓取歷史日 K 線"""
@@ -13,8 +18,97 @@ def fetch_price_data(stock_id: str, period: str = "6mo") -> tuple[pd.DataFrame, 
             return df, ticker
     return pd.DataFrame(), stock_id
 
+
+def _parse_int_lots(val) -> float:
+    try:
+        s = str(val).replace(",", "").strip()
+        return round(float(s) / 1000.0, 1) if s and s != "-" else 0.0
+    except Exception:
+        return 0.0
+
+
+def _fetch_official_inst_fallback(stock_id: str) -> dict:
+    """備援：直接向證交所 (TWSE) 與櫃買中心 (TPEx) 抓取近 5 個交易日三大法人買賣超"""
+    result = {
+        "date": "無資料",
+        "foreign_1d": 0.0, "trust_1d": 0.0,
+        "foreign_5d": 0.0, "trust_5d": 0.0,
+        "ok": False
+    }
+    headers = {"User-Agent": "Mozilla/5.0"}
+    tw_now = datetime.now(ZoneInfo("Asia/Taipei"))
+    daily_records = []
+
+    for offset in range(12):
+        if len(daily_records) >= 5:
+            break
+        dt = tw_now - timedelta(days=offset)
+        if dt.weekday() >= 5:
+            continue
+
+        ymd = dt.strftime("%Y%m%d")
+        date_label = dt.strftime("%Y-%m-%d")
+        roc_date = f"{dt.year - 1911}/{dt.strftime('%m/%d')}"
+
+        # 1. 先查上市 (TWSE T86)
+        try:
+            r_twse = requests.get(
+                f"https://www.twse.com.tw/rwd/zh/fund/T86?date={ymd}&selectType=ALLBUT0999&response=json",
+                headers=headers, timeout=8, verify=False
+            ).json()
+            if r_twse.get("stat") == "OK" and r_twse.get("data"):
+                fields = r_twse.get("fields", [])
+                f_idx = next((i for i, col in enumerate(fields) if "外陸資買賣超股數" in col and "不含" in col), 4)
+                t_idx = next((i for i, col in enumerate(fields) if "投信買賣超股數" in col), 10)
+                for row in r_twse["data"]:
+                    if str(row[0]).strip() == stock_id:
+                        daily_records.append({
+                            "date": date_label,
+                            "foreign": _parse_int_lots(row[f_idx]),
+                            "trust": _parse_int_lots(row[t_idx]),
+                        })
+                        break
+                if daily_records and daily_records[-1]["date"] == date_label:
+                    continue
+        except Exception:
+            pass
+
+        # 2. 再查上櫃 (TPEx)
+        try:
+            r_tpex = requests.get(
+                f"https://www.tpex.org.tw/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&o=json&se=EW&t=D&d={roc_date}",
+                headers=headers, timeout=8, verify=False
+            ).json()
+            rows = r_tpex.get("aaData") or []
+            if not rows and r_tpex.get("tables"):
+                rows = r_tpex["tables"][0].get("data", [])
+            for row in rows:
+                if str(row[0]).strip() == stock_id:
+                    # TPEx 欄位：外資及陸資(不含外資自營商)淨買股數在 index 4，投信淨買股數在 index 10
+                    f_val = _parse_int_lots(row[4]) if len(row) > 4 else 0.0
+                    t_val = _parse_int_lots(row[10]) if len(row) > 10 else 0.0
+                    daily_records.append({
+                        "date": date_label,
+                        "foreign": f_val,
+                        "trust": t_val,
+                    })
+                    break
+        except Exception:
+            pass
+
+    if daily_records:
+        result["date"] = daily_records[0]["date"]
+        result["foreign_1d"] = daily_records[0]["foreign"]
+        result["trust_1d"] = daily_records[0]["trust"]
+        result["foreign_5d"] = round(sum(x["foreign"] for x in daily_records), 1)
+        result["trust_5d"] = round(sum(x["trust"] for x in daily_records), 1)
+        result["ok"] = True
+
+    return result
+
+
 def fetch_institutional_data(stock_id: str, days: int = 15) -> dict:
-    """透過 FinMind 抓取最新外資與投信買賣超（單位：張）"""
+    """抓取最新外資與投信買賣超（優先 FinMind，失敗自動切換證交所/櫃買官方備援）"""
     start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
     url = "https://api.finmindtrade.com/api/v4/data"
     params = {
@@ -22,36 +116,37 @@ def fetch_institutional_data(stock_id: str, days: int = 15) -> dict:
         "data_id": stock_id,
         "start_date": start_date,
     }
-    result = {
-        "date": "無資料",
-        "foreign_1d": 0, "trust_1d": 0,
-        "foreign_5d": 0, "trust_5d": 0,
-        "ok": False
-    }
     try:
-        res = requests.get(url, params=params, timeout=10).json()
-        if res.get("msg") != "success" or not res.get("data"):
-            return result
+        res = requests.get(url, params=params, timeout=8).json()
+        if res.get("msg") == "success" and res.get("data"):
+            df = pd.DataFrame(res["data"])
+            df["net_lots"] = (df["buy"] - df["sell"]) / 1000.0
 
-        df = pd.DataFrame(res["data"])
-        df["net_lots"] = (df["buy"] - df["sell"]) / 1000.0
-        
-        dates = sorted(df["date"].unique())
-        latest_date = dates[-1]
-        last_5_dates = dates[-5:]
+            dates = sorted(df["date"].unique())
+            latest_date = dates[-1]
+            last_5_dates = dates[-5:]
 
-        df_1d = df[df["date"] == latest_date]
-        df_5d = df[df["date"].isin(last_5_dates)]
+            df_1d = df[df["date"] == latest_date]
+            df_5d = df[df["date"].isin(last_5_dates)]
 
-        result["date"] = latest_date
-        result["foreign_1d"] = round(df_1d[df_1d["name"] == "Foreign_Investor"]["net_lots"].sum(), 1)
-        result["trust_1d"]   = round(df_1d[df_1d["name"] == "Investment_Trust"]["net_lots"].sum(), 1)
-        result["foreign_5d"] = round(df_5d[df_5d["name"] == "Foreign_Investor"]["net_lots"].sum(), 1)
-        result["trust_5d"]   = round(df_5d[df_5d["name"] == "Investment_Trust"]["net_lots"].sum(), 1)
-        result["ok"] = True
+            f_1d = df_1d[df_1d["name"].str.contains("Foreign", na=False)]["net_lots"].sum()
+            t_1d = df_1d[df_1d["name"].str.contains("Trust", na=False)]["net_lots"].sum()
+            f_5d = df_5d[df_5d["name"].str.contains("Foreign", na=False)]["net_lots"].sum()
+            t_5d = df_5d[df_5d["name"].str.contains("Trust", na=False)]["net_lots"].sum()
+
+            return {
+                "date": latest_date,
+                "foreign_1d": round(float(f_1d), 1),
+                "trust_1d": round(float(t_1d), 1),
+                "foreign_5d": round(float(f_5d), 1),
+                "trust_5d": round(float(t_5d), 1),
+                "ok": True,
+            }
     except Exception:
         pass
-    return result
+
+    return _fetch_official_inst_fallback(stock_id)
+
 
 def diagnose_stock(stock_id: str) -> dict:
     """核心運算引擎：OBV 雙線 + 柱狀體 + 60日 Z-Score + 法人交叉驗證"""
@@ -68,7 +163,7 @@ def diagnose_stock(stock_id: str) -> dict:
 
     # 2. 計算 60 日 Z-Score（判斷高檔極值或低檔恐慌）
     obv_mean_60 = df["OBV"].rolling(60).mean()
-    obv_std_60  = df["OBV"].rolling(60).std().replace(0, np.nan)
+    obv_std_60 = df["OBV"].rolling(60).std().replace(0, np.nan)
     df["Z_Score"] = (df["OBV"] - obv_mean_60) / obv_std_60
 
     # 3. 黃線斜率（判斷走平或上揚）
@@ -76,12 +171,12 @@ def diagnose_stock(stock_id: str) -> dict:
     hist_std_20 = df["OBV_Hist"].rolling(20).std().iloc[-1]
 
     latest = df.iloc[-1]
-    prev   = df.iloc[-2]
-    
+    prev = df.iloc[-2]
+
     close_price = round(latest["Close"], 2)
-    hist_now    = latest["OBV_Hist"]
-    hist_prev   = prev["OBV_Hist"]
-    z_score     = round(latest["Z_Score"], 2) if pd.notna(latest["Z_Score"]) else 0.0
+    hist_now = latest["OBV_Hist"]
+    hist_prev = prev["OBV_Hist"]
+    z_score = round(latest["Z_Score"], 2) if pd.notna(latest["Z_Score"]) else 0.0
 
     # 4. 判定 OBV 雙線與柱狀體狀態
     blue_above_yellow = latest["OBV"] > latest["OBV_MA20"]
