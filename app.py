@@ -26,6 +26,7 @@ SECTOR_GROUPS = {
     "📡 PA 功率放大器 / 網通": ["3105", "2455", "8086", "2345", "5388", "6285", "3596", "4906", "3704"]
 }
 
+@st.cache_data(ttl=86400)
 def get_tw_stock_names():
     name_map = {}
     for url, code_key, name_key in [
@@ -61,6 +62,7 @@ def get_institutional_data():
             pass
     return inst_map
 
+@st.cache_data(ttl=300)
 def load_tw_data(symbols):
     return yf.download([fix_tw_ticker(x) for x in symbols] if isinstance(symbols, (list, tuple, set)) else fix_tw_ticker(symbols), period="6mo", progress=False)
 
@@ -214,7 +216,7 @@ with tab1:
         os.system("/usr/bin/python3 daily_fetch.py")
         st.rerun()
     all_symbols = ["^TWII"] + [c + ".TW" for c in raw_codes] + [c + ".TWO" for c in raw_codes]
-
+    @st.cache_data(ttl=300)
     def fetch_market_data(syms):
         query_syms = list(dict.fromkeys(["^TWII", "0050.TW"] + syms))
         raw = yf.download(query_syms, period="6mo", progress=False, auto_adjust=True, prepost=True, threads=True)
@@ -697,6 +699,7 @@ with tab3:
                     btn_label = "▼ 展開中" if is_sel else "台股供應鏈"
                     if st.button(btn_label, key=f"us_btn_{sym}", width="stretch", type="primary" if is_sel else "secondary"):
                         st.session_state["selected_us_sym"] = sym
+                        st.cache_data.clear()
                         st.rerun()
 
     # 展開對應的台股供應鏈即時報價面板
