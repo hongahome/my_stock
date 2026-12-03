@@ -233,5 +233,5 @@ def diagnose_stock(stock_id: str) -> dict:
         "verdict": verdict,
         "blue_above_yellow": blue_above_yellow,
         "near_zero_threshold": near_zero_threshold,
-        "chart_df": df.tail(60)[["Close", "OBV", "OBV_MA20", "OBV_Hist"]].copy(),
+        "chart_df": df.sort_index().tail(60)[["Close", "OBV", "OBV_MA20", "OBV_Hist"]].copy(),
     }
