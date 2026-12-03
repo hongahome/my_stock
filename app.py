@@ -16,8 +16,7 @@ from swing_diag_engine import diagnose_stock
 st.set_page_config(page_title="台股全方位量化分析儀表板", layout="wide")
 st.title("📊 台股量化與籌碼分析系統")
 
-# 宣告你的所有分頁（名稱可以根據你的需求調整）
-tab1, tab2, tab3, tab4 = st.tabs(["早報戰情", "期貨模型", "撐壓區間", "OBV診斷"])
+
 
 ctx = ssl._create_unverified_context()
 
