@@ -24,6 +24,14 @@ def to_float(val, default=0.0) -> float:
         return default
 
 
+def normalize_date(val) -> str:
+    """將期交所民國年（如 1151203 或 115/12/03）統一轉為西元 YYYYMMDD"""
+    s = "".join(ch for ch in str(val) if ch.isdigit())
+    if len(s) == 7:
+        return str(int(s) + 19110000)
+    return s
+
+
 def norm_pdf(x: float) -> float:
     return math.exp(-0.5 * x * x) / math.sqrt(2.0 * math.pi)
 
@@ -45,12 +53,11 @@ def estimate_dte(contract_code: str, trade_dt: date) -> int:
         first_day = date(year, month, 1)
 
         if len(code) == 6:
-            # 月選：每月第三個星期三
             offset = (2 - first_day.weekday()) % 7
             settle = first_day + timedelta(days=offset + 14)
         else:
             tag = code[6:].upper()
-            target_wd = 4 if tag.startswith("F") else 2  # F=週五結算, W=週三結算
+            target_wd = 4 if tag.startswith("F") else 2
             idx = int("".join(ch for ch in tag if ch.isdigit()) or "1")
             offset = (target_wd - first_day.weekday()) % 7
             settle = first_day + timedelta(days=offset + (idx - 1) * 7)
@@ -121,20 +128,22 @@ def build_report() -> str | None:
     fut_rows = fetch_json("https://openapi.taifex.com.tw/v1/DailyMarketReportFut")
     tx_rows = [
         r for r in fut_rows
-        if r.get("Contract", "").strip() == "TX"
-        and r.get("TradingSession", "").strip() == "一般"
+        if r.get("Contract", "").strip() in ("TX", "臺股期貨")
+        and r.get("TradingSession", "一般").strip() in ("一般", "")
         and to_float(r.get("Close")) > 0
     ]
     if not tx_rows:
+        print("期交所期貨日報無 TX 資料")
         return None
 
-    latest_date_raw = max(r.get("Date", "").strip() for r in tx_rows)
-    if latest_date_raw != today_str:
-        print(f"最新交易日為 {latest_date_raw}，非今日 {today_str}（今日休市），略過推播。")
+    latest_date = max(normalize_date(r.get("Date", "")) for r in tx_rows)
+    print(f"期交所最新交易日：{latest_date}，今日：{today_str}")
+    if latest_date != today_str:
+        print("非今日交易資料（休市或尚未更新），略過推播。")
         return None
 
     tx_today = sorted(
-        [r for r in tx_rows if r.get("Date", "").strip() == latest_date_raw],
+        [r for r in tx_rows if normalize_date(r.get("Date", "")) == latest_date],
         key=lambda x: x.get("ContractMonth(Week)", "").strip()
     )
     tx_close = to_float(tx_today[0].get("Close"))
@@ -142,20 +151,21 @@ def build_report() -> str | None:
     mtx_total_oi = sum(
         to_float(r.get("OpenInterest"))
         for r in fut_rows
-        if r.get("Date", "").strip() == latest_date_raw
-        and r.get("Contract", "").strip() == "MTX"
-        and r.get("TradingSession", "").strip() == "一般"
+        if normalize_date(r.get("Date", "")) == latest_date
+        and r.get("Contract", "").strip() in ("MTX", "小型臺指期貨")
+        and r.get("TradingSession", "一般").strip() in ("一般", "")
     )
 
     # 2. 抓取選擇權每日行情並鎖定最大未平倉契約
     opt_rows = fetch_json("https://openapi.taifex.com.tw/v1/DailyMarketReportOpt")
     txo_today = [
         r for r in opt_rows
-        if r.get("Date", "").strip() == latest_date_raw
-        and r.get("Contract", "").strip() == "TXO"
-        and r.get("TradingSession", "").strip() == "一般"
+        if normalize_date(r.get("Date", "")) == latest_date
+        and r.get("Contract", "").strip() in ("TXO", "臺指選擇權")
+        and r.get("TradingSession", "一般").strip() in ("一般", "")
     ]
     if not txo_today:
+        print("期交所選擇權日報無 TXO 資料")
         return None
 
     contract_oi_sum = {}
@@ -180,7 +190,7 @@ def build_report() -> str | None:
         elif cp in ("賣權", "Put"):
             strike_oi[k]["put"] += oi
 
-    trade_dt = datetime.strptime(latest_date_raw, "%Y%m%d").date()
+    trade_dt = datetime.strptime(latest_date, "%Y%m%d").date()
     dte = estimate_dte(target_contract, trade_dt)
     t_years = max(dte, 1) / 252.0
 
@@ -196,7 +206,7 @@ def build_report() -> str | None:
     pc_ratio = 0.0
     try:
         pc_rows = fetch_json("https://openapi.taifex.com.tw/v1/PutCallRatio")
-        pc_match = [r for r in pc_rows if r.get("Date", "").strip() == latest_date_raw]
+        pc_match = [r for r in pc_rows if normalize_date(r.get("Date", "")) == latest_date]
         if pc_match:
             pc_ratio = to_float(pc_match[0].get("PutCallRatio"))
     except Exception:
@@ -210,26 +220,26 @@ def build_report() -> str | None:
     inst_rows = fetch_json(
         "https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
     )
-    inst_dates = sorted({r.get("Date", "").strip() for r in inst_rows if r.get("Date")})
-    prev_date_raw = inst_dates[-2] if len(inst_dates) >= 2 and inst_dates[-1] == latest_date_raw else None
+    inst_dates = sorted({normalize_date(r.get("Date", "")) for r in inst_rows if r.get("Date")})
+    prev_date = inst_dates[-2] if len(inst_dates) >= 2 and inst_dates[-1] == latest_date else None
 
     foreign_tx_net = 0
     foreign_tx_prev = 0
     inst_mtx_net = 0
     for r in inst_rows:
-        d = r.get("Date", "").strip()
+        d = normalize_date(r.get("Date", ""))
         c = r.get("Contract", "").strip()
         trader = r.get("TraderType", "").strip()
         net_oi = int(round(to_float(r.get("NetOpenInterest"))))
-        if d == latest_date_raw:
-            if c == "TX" and "外資" in trader:
+        if d == latest_date:
+            if c in ("TX", "臺股期貨") and "外資" in trader:
                 foreign_tx_net = net_oi
-            elif c == "MTX":
+            elif c in ("MTX", "小型臺指期貨"):
                 inst_mtx_net += net_oi
-        elif prev_date_raw and d == prev_date_raw and c == "TX" and "外資" in trader:
+        elif prev_date and d == prev_date and c in ("TX", "臺股期貨") and "外資" in trader:
             foreign_tx_prev = net_oi
 
-    foreign_tx_diff = foreign_tx_net - foreign_tx_prev if prev_date_raw else 0
+    foreign_tx_diff = foreign_tx_net - foreign_tx_prev if prev_date else 0
     retail_mtx_net = -inst_mtx_net
     retail_ratio = (retail_mtx_net / mtx_total_oi * 100.0) if mtx_total_oi > 0 else 0.0
 
@@ -250,7 +260,7 @@ def build_report() -> str | None:
         if net_gex >= 0
         else f"{net_gex:+.2f} 億｜負 Gamma（波動放大易出趨勢）"
     )
-    date_fmt = f"{latest_date_raw[:4]}/{latest_date_raw[4:6]}/{latest_date_raw[6:8]}"
+    date_fmt = f"{latest_date[:4]}/{latest_date[4:6]}/{latest_date[6:8]}"
 
     msg = (
         f"🎯 【明日明確多空分界點】：{gamma_flip:,}\n"
