@@ -233,5 +233,6 @@ def diagnose_stock(stock_id: str) -> dict:
         "verdict": verdict,
         "blue_above_yellow": blue_above_yellow,
         "near_zero_threshold": near_zero_threshold,
-        "chart_df": df.sort_index().tail(60)[["Close", "OBV", "OBV_MA20", "OBV_Hist"]].copy(),
+        # 確保排序、濾除空值並只取最後 60 交易日
+        "chart_df": df.sort_index().dropna(subset=["Close", "OBV"]).tail(60)[["Close", "OBV", "OBV_MA20", "OBV_Hist"]].copy(),
     }
