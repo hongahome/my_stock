@@ -733,6 +733,7 @@ with tab3:
 
 
 with tab4:
+    from plotly.subplots import make_subplots
     st.subheader("🎯 波段決策與主力診斷室（OBV 雙線 + 法人籌碼）")
 
     default_list = "1303, 3105, 8046, 2368, 4989, 2313"
@@ -764,3 +765,79 @@ with tab4:
                     f"投信 1日：{res['trust_1d']:+.0f} 張 / 5日：{res['trust_5d']:+.0f} 張"
                 )
 
+                # --- 繪製近 60 日收盤價 + OBV 雙線與紅綠白柱狀體 ---
+                cdf = res["chart_df"]
+                dates_str = cdf.index.strftime("%m-%d")
+                nz_th = res["near_zero_threshold"]
+
+                bar_colors = [
+                    "rgba(229, 231, 235, 0.75)" if abs(v) <= nz_th
+                    else ("rgba(239, 68, 68, 0.75)" if v > 0 else "rgba(16, 185, 129, 0.75)")
+                    for v in cdf["OBV_Hist"].fillna(0)
+                ]
+                price_line_col = "#f87171" if res["blue_above_yellow"] else "#34d399"
+                price_fill_col = "rgba(239, 68, 68, 0.18)" if res["blue_above_yellow"] else "rgba(16, 185, 129, 0.18)"
+
+                fig = make_subplots(
+                    rows=2, cols=1,
+                    shared_xaxes=True,
+                    vertical_spacing=0.08,
+                    row_heights=[0.42, 0.58],
+                    specs=[[{}], [{"secondary_y": True}]],
+                    subplot_titles=("📈 近 60 交易日收盤價走勢", "📊 OBV 雙線 + 柱狀體動能圖")
+                )
+
+                # 上圖：收盤價
+                fig.add_trace(
+                    go.Scatter(
+                        x=dates_str, y=cdf["Close"],
+                        name="收盤價", mode="lines",
+                        line=dict(color=price_line_col, width=2),
+                        fill="tozeroy", fillcolor=price_fill_col
+                    ),
+                    row=1, col=1
+                )
+
+                # 下圖副軸：紅/綠/白柱狀體
+                fig.add_trace(
+                    go.Bar(
+                        x=dates_str, y=cdf["OBV_Hist"],
+                        name="柱狀體 (OBV-MA20)",
+                        marker_color=bar_colors
+                    ),
+                    row=2, col=1, secondary_y=True
+                )
+
+                # 下圖主軸：OBV 藍線 & 20日黃線
+                fig.add_trace(
+                    go.Scatter(
+                        x=dates_str, y=cdf["OBV"],
+                        name="OBV 藍線", mode="lines",
+                        line=dict(color="#38bdf8", width=2)
+                    ),
+                    row=2, col=1, secondary_y=False
+                )
+                fig.add_trace(
+                    go.Scatter(
+                        x=dates_str, y=cdf["OBV_MA20"],
+                        name="OBV 20日均線(黃)", mode="lines",
+                        line=dict(color="#facc15", width=1.8, dash="dash")
+                    ),
+                    row=2, col=1, secondary_y=False
+                )
+
+                fig.update_layout(
+                    height=460,
+                    paper_bgcolor="#0d1321",
+                    plot_bgcolor="#0d1321",
+                    font=dict(color="#e2e8f0", size=11),
+                    margin=dict(l=16, r=16, t=36, b=16),
+                    hovermode="x unified",
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+                )
+                fig.update_xaxes(showgrid=False, tickangle=-30, nticks=10)
+                fig.update_yaxes(gridcolor="rgba(148,163,184,0.12)", side="right", row=1, col=1)
+                fig.update_yaxes(gridcolor="rgba(148,163,184,0.12)", side="right", row=2, col=1, secondary_y=False)
+                fig.update_yaxes(showgrid=False, showticklabels=False, row=2, col=1, secondary_y=True)
+
+                st.plotly_chart(fig, use_container_width=True)

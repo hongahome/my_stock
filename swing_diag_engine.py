@@ -218,7 +218,7 @@ def diagnose_stock(stock_id: str) -> dict:
     else:
         verdict = "📉 偏空弱勢（OBV 在黃線下，反彈看壓）"
 
-    return {
+   return {
         "stock_id": ticker,
         "date": df.index[-1].strftime("%Y-%m-%d"),
         "close": close_price,
@@ -231,4 +231,7 @@ def diagnose_stock(stock_id: str) -> dict:
         "foreign_5d": inst["foreign_5d"],
         "trust_5d": inst["trust_5d"],
         "verdict": verdict,
+        "blue_above_yellow": blue_above_yellow,
+        "near_zero_threshold": near_zero_threshold,
+        "chart_df": df.tail(60)[["Close", "OBV", "OBV_MA20", "OBV_Hist"]].copy(),
     }
