@@ -11,6 +11,7 @@ import ssl
 import sqlite3
 import os
 from datetime import datetime, timedelta
+from swing_diag_engine import diagnose_stock
 
 st.set_page_config(page_title="台股全方位量化分析儀表板", layout="wide")
 st.title("📊 台股量化與籌碼分析系統")
@@ -18,15 +19,14 @@ st.title("📊 台股量化與籌碼分析系統")
 ctx = ssl._create_unverified_context()
 
 SECTOR_GROUPS = {
-    "🌟 全部重點族群總覽": ["1303", "8046", "3037", "3189", "2368", "2313", "2383", "6274", "6213", "4979", "8358", "5469", "3081", "3363", "3450", "6442", "3163", "4908", "2345", "3234", "3491", "2382", "3231", "6669", "2356", "2308", "3017", "3324", "3653", "2421", "8996", "2330", "2454", "3711", "2449", "3131", "3583", "6187", "1560", "6789", "3680", "3105", "2455", "8086", "5388", "6285", "3596", "4906", "3704"],
-    "🔌 PCB / 載板 / 銅箔基板": ["1303", "8046", "3037", "3189", "2368", "2313", "2383", "6274", "6213", "4979", "8358", "5469"],
+    "🌟 全部重點族群總覽": ["4989", "1303", "8046", "3037", "3189", "2368", "2313", "2383", "6274", "6213", "4979", "8358", "5469", "3081", "3363", "3450", "6442", "3163", "4908", "2345", "3234", "3491", "2382", "3231", "6669", "2356", "2308", "3017", "3324", "3653", "2421", "8996", "2330", "2454", "3711", "2449", "3131", "3583", "6187", "1560", "6789", "3680", "3105", "2455", "8086", "5388", "6285", "3596", "4906", "3704"],
+    "🔌 PCB / 載板 / 銅箔基板": ["1303", "8046", "3037", "3189", "2368", "2313", "2383", "6274", "6213", "4989", "8358", "5469"],
     "💡 矽光子 / CPO 概念": ["3081", "3363", "3450", "4979", "6442", "3163", "4908", "2345", "3234", "3491"],
     "❄️ AI 伺服器 / 散熱": ["2382", "3231", "6669", "2356", "2308", "3017", "3324", "3653", "2421", "8996"],
     "🔬 半導體 / 先進封裝 CoWoS": ["2330", "2454", "3711", "2449", "3131", "3583", "6187", "1560", "6789", "3680"],
     "📡 PA 功率放大器 / 網通": ["3105", "2455", "8086", "2345", "5388", "6285", "3596", "4906", "3704"]
 }
 
-@st.cache_data(ttl=86400)
 def get_tw_stock_names():
     name_map = {}
     for url, code_key, name_key in [
@@ -62,7 +62,6 @@ def get_institutional_data():
             pass
     return inst_map
 
-@st.cache_data(ttl=300)
 def load_tw_data(symbols):
     return yf.download([fix_tw_ticker(x) for x in symbols] if isinstance(symbols, (list, tuple, set)) else fix_tw_ticker(symbols), period="6mo", progress=False)
 
@@ -216,7 +215,7 @@ with tab1:
         os.system("/usr/bin/python3 daily_fetch.py")
         st.rerun()
     all_symbols = ["^TWII"] + [c + ".TW" for c in raw_codes] + [c + ".TWO" for c in raw_codes]
-    @st.cache_data(ttl=300)
+
     def fetch_market_data(syms):
         query_syms = list(dict.fromkeys(["^TWII", "0050.TW"] + syms))
         raw = yf.download(query_syms, period="6mo", progress=False, auto_adjust=True, prepost=True, threads=True)
@@ -699,7 +698,6 @@ with tab3:
                     btn_label = "▼ 展開中" if is_sel else "台股供應鏈"
                     if st.button(btn_label, key=f"us_btn_{sym}", width="stretch", type="primary" if is_sel else "secondary"):
                         st.session_state["selected_us_sym"] = sym
-                        st.cache_data.clear()
                         st.rerun()
 
     # 展開對應的台股供應鏈即時報價面板
@@ -735,163 +733,34 @@ with tab3:
 
 
 with tab4:
-    import swing_diag_engine as sde
+    st.subheader("🎯 波段決策與主力診斷室（OBV 雙線 + 法人籌碼）")
 
-    # 頂部橫幅
-    st.markdown("""
-    <div style="background:linear-gradient(135deg, #0f172a 0%, #1e293b 100%); padding:22px 26px; border-radius:14px; border-left:5px solid #14b8a6; margin-bottom:22px; box-shadow:0 4px 12px rgba(15,23,42,0.08);">
-        <div style="color:#2dd4bf; font-size:12px; font-weight:700; letter-spacing:1.2px;">MSBK STRUCTURAL FRAMEWORK • REAL-TIME DIAGNOSTICS</div>
-        <div style="color:#ffffff; font-size:23px; font-weight:800; margin-top:6px;">個股狀態與主力動向診斷室</div>
-        <div style="color:#94a3b8; font-size:13px; margin-top:6px;">純真實數據・強制無快取 ｜ 大盤環境 → 關鍵位置 → 主力量價 → 條件劇本與均線結構出場</div>
-    </div>
-    """, unsafe_allow_html=True)
+    default_list = "1303, 3105, 8046, 2368, 4989, 2313"
+    col_in, col_btn = st.columns([4, 1])
+    with col_in:
+        input_codes = st.text_input("輸入台股代號（逗號分隔）", value=default_list, label_visibility="collapsed")
+    with col_btn:
+        run_scan = st.button("🚀 開始診斷", use_container_width=True)
 
-    # 操作輸入卡片區
-    with st.container(border=True):
-        st.markdown("<div style='font-size:14px; font-weight:700; color:#334155; margin-bottom:10px;'>📌 核心追蹤名單快速帶入</div>", unsafe_allow_html=True)
-        btn_cols = st.columns(len(sde.CORE_WATCHLIST), gap="small")
-        if "diag_selected_code" not in st.session_state:
-            st.session_state["diag_selected_code"] = ""
-        for i, (c_code, c_name) in enumerate(sde.CORE_WATCHLIST):
-            if btn_cols[i].button(f"{c_name} ({c_code})", use_container_width=True, key=f"core_btn_{c_code}"):
-                st.session_state["diag_selected_code"] = c_code
+    if run_scan:
+        codes = [c.strip() for c in input_codes.split(",") if c.strip()]
+        for sid in codes:
+            with st.spinner(f"正在運算 {sid}..."):
+                res = diagnose_stock(sid)
 
-        st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
-        col_in1, col_in2 = st.columns([1.1, 2.2], gap="large")
-        with col_in1:
-            manual_code = st.text_input("標的代號（4碼，留空則由截圖自動辨識）", value=st.session_state["diag_selected_code"], placeholder="例如：1303 或 3081")
-        with col_in2:
-            uploaded_img = st.file_uploader("拖曳上傳看盤 App 截圖（自動辨識代號與副圖量能）", type=["png", "jpg", "jpeg"])
+            if "error" in res:
+                st.error(f"【{sid}】{res['error']}")
+                continue
 
-        st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
-        run_diag = st.button("🚀 開始即時狀態與截圖診斷", type="primary", use_container_width=True)
+            with st.expander(f"【{res['stock_id']}】收盤 {res['close']} ({res['date']}) ｜ {res['verdict']}", expanded=True):
+                c1, c2, c3 = st.columns(3)
+                c1.metric("OBV 雙線", res["obv_relation"])
+                c2.metric("柱狀狀態", res["hist_status"])
+                c3.metric("60日 Z-Score", res["z_status"])
 
-    if run_diag:
-        shot_info = None
-        target_code = re.sub(r'\D', '', manual_code or "")
-        if uploaded_img is not None:
-            img_bytes = uploaded_img.read()
-            with st.spinner("正在解析截圖文字與副圖紅綠柱比例..."):
-                shot_info = sde.extract_screenshot_info(img_bytes)
-            if not target_code and shot_info.get("detected_code"):
-                target_code = shot_info["detected_code"]
-            with st.expander("🖼️ 查看已上傳截圖與本機 OCR 擷取結果", expanded=False):
-                c_img1, c_img2 = st.columns([1, 2], gap="large")
-                c_img1.image(img_bytes, use_container_width=True)
-                c_img2.write(f"- **本機 OCR 狀態**：{'✅ 已啟動' if shot_info['ocr_available'] else '⚠️ 未讀取到文字'}")
-                c_img2.write(f"- **自動辨識代號**：`{shot_info['detected_code'] or '未偵測到（請在左側手動輸入）'}`")
-                c_img2.write(f"- **截圖 OBV 強弱值**：`{str(shot_info['detected_obv_pct']) + '%' if shot_info['detected_obv_pct'] is not None else '未偵測到'}`")
-                c_img2.write(f"- **副圖紅綠買盤比**：`{str(shot_info['red_green_ratio']) + '%' if shot_info['red_green_ratio'] is not None else '未偵測到'}`")
+                st.caption(
+                    f"法人籌碼 ({res['inst_date']}) ｜ "
+                    f"外資 1日：{res['foreign_1d']:+.0f} 張 / 5日：{res['foreign_5d']:+.0f} 張 ｜ "
+                    f"投信 1日：{res['trust_1d']:+.0f} 張 / 5日：{res['trust_5d']:+.0f} 張"
+                )
 
-        if not target_code:
-            st.error("⚪ **無法判讀**：截圖中未能明確辨識出 4 碼股票代號，且左側未手動輸入代號。系統拒絕猜測，請輸入 4 碼代號後再按一次開始診斷。")
-        else:
-            with st.spinner(f"正在即時連線抓取 {target_code} 最新行情與三大法人籌碼（無快取）..."):
-                res = sde.run_swing_diagnosis(target_code, screenshot_info=shot_info)
-
-            if res["status"] != "OK":
-                st.error(f"⚪ **無法判讀**：{res['reason']}")
-            else:
-                st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
-
-                # 狀態結論總覽卡
-                chg_color = "#dc2626" if res["chg_pct"] >= 0 else "#15803d"
-                st.markdown(f"""
-                <div style="background:{res['bg']}; border:1.5px solid {res['color']}; border-radius:14px; padding:22px 26px; margin-bottom:20px; box-shadow:0 2px 8px rgba(0,0,0,0.04);">
-                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                        <span style="font-size:21px; font-weight:800; color:{res['color']};">{res['title']}</span>
-                        <span style="background:#ffffff; border:1px solid #cbd5e1; padding:4px 12px; border-radius:20px; font-size:12px; color:#475569; font-weight:600;">數據基準日：{res['last_date']}（無快取）</span>
-                    </div>
-                    <div style="display:flex; align-items:baseline; gap:18px; margin-top:14px; flex-wrap:wrap;">
-                        <span style="font-size:24px; font-weight:800; color:#0f172a;">{res['name']} <span style="font-size:16px; color:#64748b; font-weight:600;">{res['code']}</span></span>
-                        <span style="font-size:24px; font-weight:800; color:{chg_color};">{res['px']:.1f} <span style="font-size:15px;">({res['chg_pct']:+.2f}%)</span></span>
-                        <span style="font-size:14px; color:#475569; background:#ffffff; padding:3px 10px; border-radius:6px; border:1px solid #e2e8f0;">月線乖離 <b>{res['bias20']:+.1f}%</b></span>
-                    </div>
-                    <div style="margin-top:12px; padding-top:12px; border-top:1px dashed rgba(100,116,139,0.3); font-size:13.5px; color:#334155;">
-                        🌐 <b>大盤環境</b>：{res['mkt_env']}
-                    </div>
-                </div>
-                """, unsafe_allow_html=True)
-
-                # 四格關鍵價位 KPI 卡片（不擠字）
-                kpi_html = f"""
-                <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:14px; margin-bottom:22px;">
-                    <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:16px 18px;">
-                        <div style="font-size:12px; color:#64748b; font-weight:600;">短均線 (5MA / 10MA)</div>
-                        <div style="font-size:19px; font-weight:800; color:#0f172a; margin-top:6px;">{res['ma5']:.1f} <span style="color:#94a3b8; font-weight:400;">/</span> {res['ma10']:.1f}</div>
-                    </div>
-                    <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:16px 18px;">
-                        <div style="font-size:12px; color:#64748b; font-weight:600;">中長均線 (20MA / 60MA)</div>
-                        <div style="font-size:19px; font-weight:800; color:#0f172a; margin-top:6px;">{res['ma20']:.1f} <span style="color:#94a3b8; font-weight:400;">/</span> {res['ma60']:.1f}</div>
-                    </div>
-                    <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:16px 18px;">
-                        <div style="font-size:12px; color:#64748b; font-weight:600;">昨日高低點</div>
-                        <div style="font-size:19px; font-weight:800; color:#0f172a; margin-top:6px;">{res['prev_high']:.1f} <span style="color:#94a3b8; font-weight:400;">/</span> {res['prev_low']:.1f}</div>
-                    </div>
-                    <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:16px 18px;">
-                        <div style="font-size:12px; color:#64748b; font-weight:600;">20日前高 / 10日前低</div>
-                        <div style="font-size:19px; font-weight:800; color:#0f172a; margin-top:6px;">{res['recent_high_20']:.1f} <span style="color:#94a3b8; font-weight:400;">/</span> {res['recent_low_10']:.1f}</div>
-                    </div>
-                </div>
-                """
-                st.markdown(kpi_html, unsafe_allow_html=True)
-
-                # 左右雙欄獨立大卡片
-                c_left, c_right = st.columns(2, gap="large")
-
-                with c_left:
-                    with st.container(border=True):
-                        st.markdown("<div style='font-size:17px; font-weight:800; color:#0f172a; margin-bottom:12px;'>🏦 主力動向與量價行為</div>", unsafe_allow_html=True)
-                        rs_txt = f"{res['rs_20']:+.2f}%" if res["rs_20"] is not None else "N/A"
-                        st.markdown(f"""
-                        <div style="display:flex; gap:10px; margin-bottom:14px; flex-wrap:wrap;">
-                            <span style="background:#f1f5f9; color:#0f172a; padding:5px 12px; border-radius:8px; font-size:13px; font-weight:700;">20日相對大盤 RS：{rs_txt}</span>
-                            <span style="background:#f1f5f9; color:#0f172a; padding:5px 12px; border-radius:8px; font-size:13px; font-weight:700;">OBV Z-Score：{res['obv_z']:+.2f}</span>
-                        </div>
-                        """, unsafe_allow_html=True)
-
-                        for sig in res["smart_money_signals"]:
-                            st.markdown(f"<div style='font-size:14px; color:#334155; line-height:1.65; margin-bottom:8px; padding-left:4px;'>• {sig}</div>", unsafe_allow_html=True)
-
-                        if res["inst_records"]:
-                            st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
-                            df_inst = pd.DataFrame(res["inst_records"])
-                            df_inst.columns = ["日期", "外資(張)", "投信(張)", "自營商(張)", "合計(張)"]
-                            st.dataframe(df_inst, use_container_width=True, hide_index=True)
-
-                with c_right:
-                    with st.container(border=True):
-                        st.markdown("<div style='font-size:17px; font-weight:800; color:#0f172a; margin-bottom:14px;'>🛡️ MSBK 條件劇本與結構出場</div>", unsafe_allow_html=True)
-
-                        st.markdown(f"""
-                        <div style="background:#fef2f2; border-left:4px solid #dc2626; padding:12px 14px; border-radius:8px; margin-bottom:12px;">
-                            <div style="font-size:12px; font-weight:800; color:#dc2626; margin-bottom:4px;">做多條件</div>
-                            <div style="font-size:13.5px; color:#1e293b; line-height:1.55;">{res['long_cond']}</div>
-                        </div>
-                        <div style="background:#fffbeb; border-left:4px solid #d97706; padding:12px 14px; border-radius:8px; margin-bottom:12px;">
-                            <div style="font-size:12px; font-weight:800; color:#b45309; margin-bottom:4px;">不交易條件</div>
-                            <div style="font-size:13.5px; color:#1e293b; line-height:1.55;">{res['no_trade_cond']}</div>
-                        </div>
-                        <div style="background:#f0fdf4; border-left:4px solid #15803d; padding:12px 14px; border-radius:8px; margin-bottom:18px;">
-                            <div style="font-size:12px; font-weight:800; color:#15803d; margin-bottom:4px;">交易失效點</div>
-                            <div style="font-size:13.5px; color:#1e293b; line-height:1.55;">{res['invalid_cond']}</div>
-                        </div>
-                        """, unsafe_allow_html=True)
-
-                        st.markdown("<div style='font-size:13px; font-weight:700; color:#475569; margin-bottom:10px;'>📉 均線分批結構出場參考價</div>", unsafe_allow_html=True)
-                        st.markdown(f"""
-                        <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:10px;">
-                            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px; text-align:center;">
-                                <div style="font-size:11.5px; color:#64748b; font-weight:600;">跌破 5MA 減碼</div>
-                                <div style="font-size:17px; font-weight:800; color:#0f172a; margin-top:4px;">{res['ma5']:.1f}</div>
-                            </div>
-                            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px; text-align:center;">
-                                <div style="font-size:11.5px; color:#64748b; font-weight:600;">跌破 10MA 出場</div>
-                                <div style="font-size:17px; font-weight:800; color:#0f172a; margin-top:4px;">{res['ma10']:.1f}</div>
-                            </div>
-                            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px; text-align:center;">
-                                <div style="font-size:11.5px; color:#64748b; font-weight:600;">跌破 20MA 底線</div>
-                                <div style="font-size:17px; font-weight:800; color:#0f172a; margin-top:4px;">{res['ma20']:.1f}</div>
-                            </div>
-                        </div>
-                        """, unsafe_allow_html=True)
