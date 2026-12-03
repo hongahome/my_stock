@@ -14,7 +14,7 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
-    "Referer": "https://www.taifex.com.tw/cht/3/dlFutDailyMarketView",
+    "Referer": "https://www.taifex.com.tw/cht/3/dlOptDailyMarketView",
 }
 
 
@@ -44,6 +44,14 @@ def fetch_taifex_csv(url: str, form_data: dict) -> list[dict]:
             item[str(k).strip()] = val_str.strip()
         cleaned.append(item)
     return cleaned
+
+
+def get_col(row: dict, keywords: tuple[str, ...], default: str = "") -> str:
+    """依關鍵字模糊匹配 CSV 欄位名稱，避免全半形或微調字眼導致漏抓"""
+    for k, v in row.items():
+        if any(kw in k for kw in keywords):
+            return v
+    return default
 
 
 def to_float(val, default=0.0) -> float:
@@ -135,6 +143,16 @@ def pick_wall(strike_oi: dict, close_price: float, band: int, side: str) -> tupl
     return int(round(best_k)), int(round(best_oi))
 
 
+def is_regular_session(session_str: str) -> bool:
+    s = session_str.strip()
+    return s == "" or ("一般" in s) or ("Regular" in s)
+
+
+def is_after_hours_session(session_str: str) -> bool:
+    s = session_str.strip()
+    return ("盤後" in s) or ("夜盤" in s) or ("After" in s)
+
+
 def get_futures_data(tw_now: datetime) -> list[dict]:
     rows = []
     try:
@@ -161,12 +179,12 @@ def get_futures_data(tw_now: datetime) -> list[dict]:
             )
             for r in csv_rows:
                 rows.append({
-                    "date": normalize_date(r.get("交易日期", "")),
-                    "contract": r.get("契約", "").strip(),
-                    "month": r.get("到期月份(週別)", "").strip(),
-                    "close": to_float(r.get("收盤價")),
-                    "oi": to_float(r.get("未沖銷契約數")),
-                    "session": r.get("交易時段", "一般").strip(),
+                    "date": normalize_date(get_col(r, ("交易日期", "日期"))),
+                    "contract": get_col(r, ("契約",)).strip(),
+                    "month": get_col(r, ("到期月份",)).strip(),
+                    "close": to_float(get_col(r, ("收盤價",))),
+                    "oi": to_float(get_col(r, ("未沖銷", "未平倉"))),
+                    "session": get_col(r, ("交易時段",), "一般").strip(),
                 })
     return rows
 
@@ -188,22 +206,24 @@ def get_options_data(tw_now: datetime) -> list[dict]:
     except Exception as e:
         print(f"OpenAPI 選擇權抓取失敗，切換 CSV 備援：{e}")
 
-    if not any(r["contract"] in ("TXO", "臺指選擇權") and r["oi"] > 0 for r in rows):
+    if not any("TXO" in r["contract"] or "選擇權" in r["contract"] for r in rows):
         start_s = (tw_now - timedelta(days=7)).strftime("%Y/%m/%d")
         end_s = tw_now.strftime("%Y/%m/%d")
         csv_rows = fetch_taifex_csv(
             "https://www.taifex.com.tw/cht/3/optDataDown",
             {"down_type": "1", "commodity_id": "TXO", "queryStartDate": start_s, "queryEndDate": end_s},
         )
+        if csv_rows:
+            print(f"選擇權 CSV 欄位：{list(csv_rows[0].keys())}")
         for r in csv_rows:
             rows.append({
-                "date": normalize_date(r.get("交易日期", "")),
-                "contract": r.get("契約", "").strip(),
-                "month": r.get("到期月份(週別)", "").strip(),
-                "strike": to_float(r.get("履約價")),
-                "cp": r.get("買賣權", "").strip(),
-                "oi": to_float(r.get("未沖銷契約數")),
-                "session": r.get("交易時段", "一般").strip(),
+                "date": normalize_date(get_col(r, ("交易日期", "日期"))),
+                "contract": get_col(r, ("契約",)).strip(),
+                "month": get_col(r, ("到期月份",)).strip(),
+                "strike": to_float(get_col(r, ("履約價",))),
+                "cp": get_col(r, ("買賣權",)).strip(),
+                "oi": to_float(get_col(r, ("未沖銷", "未平倉"))),
+                "session": get_col(r, ("交易時段",), "一般").strip(),
             })
     return rows
 
@@ -227,8 +247,8 @@ def get_pc_ratio(latest_date: str, tw_now: datetime, strike_oi: dict) -> float:
             {"queryStartDate": start_s, "queryEndDate": end_s},
         )
         for r in csv_rows:
-            if normalize_date(r.get("日期", "")) == latest_date:
-                v = to_float(r.get("買賣權未平倉量比率%"))
+            if normalize_date(get_col(r, ("日期",))) == latest_date:
+                v = to_float(get_col(r, ("買賣權未平倉量比率", "未平倉量比率")))
                 if v > 0:
                     return v
     except Exception:
@@ -264,10 +284,10 @@ def get_institutional_futures(latest_date: str, tw_now: datetime) -> tuple[int, 
         )
         for r in csv_rows:
             parsed.append({
-                "date": normalize_date(r.get("日期", "")),
-                "contract": r.get("商品名稱", "").strip(),
-                "trader": r.get("身份別", "").strip(),
-                "net_oi": int(round(to_float(r.get("多空淨額口數") or r.get("未平倉餘額多空淨額口數")))),
+                "date": normalize_date(get_col(r, ("日期",))),
+                "contract": get_col(r, ("商品名稱", "契約")).strip(),
+                "trader": get_col(r, ("身份別",)).strip(),
+                "net_oi": int(round(to_float(get_col(r, ("多空淨額口數", "未平倉餘額多空淨額口數"))))),
             })
 
     dates = sorted({p["date"] for p in parsed if p["date"] <= latest_date})
@@ -297,7 +317,7 @@ def build_report() -> str | None:
     tx_reg = [
         r for r in fut_rows
         if r["contract"] in ("TX", "臺股期貨")
-        and r["session"] in ("一般", "Regular", "")
+        and is_regular_session(r["session"])
         and r["close"] > 0
     ]
     if not tx_reg:
@@ -320,18 +340,19 @@ def build_report() -> str | None:
         r["oi"] for r in fut_rows
         if r["date"] == latest_date
         and r["contract"] in ("MTX", "小型臺指期貨")
-        and r["session"] in ("一般", "Regular", "")
+        and is_regular_session(r["session"])
     )
 
     opt_rows = get_options_data(tw_now)
-    txo_day = [
+    txo_all_day = [
         r for r in opt_rows
         if r["date"] == latest_date
-        and r["contract"] in ("TXO", "臺指選擇權")
-        and r["session"] in ("一般", "Regular", "")
+        and ("TXO" in r["contract"] or "選擇權" in r["contract"])
     ]
+    txo_day = [r for r in txo_all_day if is_regular_session(r["session"])] or txo_all_day
+
     if not txo_day:
-        raise RuntimeError(f"無法取得 {latest_date} 期交所 TXO 選擇權未平倉資料")
+        raise RuntimeError(f"無法取得 {latest_date} 期交所 TXO 選擇權未平倉資料（總筆數：{len(opt_rows)}）")
 
     contract_oi_sum = {}
     for r in txo_day:
@@ -365,7 +386,7 @@ def build_report() -> str | None:
             [
                 r for r in fut_rows
                 if r["contract"] in ("TX", "臺股期貨")
-                and r["session"] in ("盤後", "After-Hours")
+                and is_after_hours_session(r["session"])
                 and r["close"] > 0
             ],
             key=lambda x: (x["date"], x["month"])
