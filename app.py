@@ -159,7 +159,7 @@ with tab1:
     """, unsafe_allow_html=True)
 
     wl_file = "./watchlist.json"
-    default_list = ["1303", "3105", "8046", "2368", "4979", "2313", "8358", "2330", "2308", "3017", "3324"]
+    default_list = ["1303", "3105", "8046", "2368", "4989", "2313", "8358", "2330", "2308", "3017", "3324"]
     if os.path.exists(wl_file):
         try:
             with open(wl_file, "r", encoding="utf-8") as wf:
