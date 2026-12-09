@@ -7,7 +7,7 @@ import sqlite3
 import smtplib
 import urllib.request
 import urllib.parse
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
 from email.mime.text import MIMEText
 from email.header import Header
@@ -46,15 +46,44 @@ def bs_gamma(S, K, T, r, sigma):
     return pdf / (S * sigma * math.sqrt(T))
 
 
-def get_days_to_expiry(dt, contract_name: str) -> float:
-    # 若為月選契約（不含 W），給較合理的週期天數避免 Gamma 失真
+def get_contract_expiry(contract_name: str):
+    """推算台指選擇權契約的結算日（該月第 N 個週三；月選為第 3 個週三）"""
+    c = contract_name.strip()
+    if len(c) < 6 or not c[:6].isdigit():
+        return None
+    year = int(c[:4])
+    month = int(c[4:6])
+
+    # 找出該月所有的週三 (weekday == 2)
+    d = date(year, month, 1)
+    wednesdays = []
+    while d.month == month:
+        if d.weekday() == 2:
+            wednesdays.append(d)
+        d += timedelta(days=1)
+
+    if "W" in c:
+        try:
+            w_idx = int(c.split("W")[1]) - 1
+            if 0 <= w_idx < len(wednesdays):
+                return wednesdays[w_idx]
+        except Exception:
+            return None
+    else:
+        # 月選為第 3 個週三
+        if len(wednesdays) >= 3:
+            return wednesdays[2]
+    return None
+
+
+def get_days_to_expiry(dt: datetime, contract_name: str) -> float:
+    """精準計算距結算日天數（至少回傳 1.0 天）"""
+    exp = get_contract_expiry(contract_name)
+    if exp:
+        diff = (exp - dt.date()).days
+        return float(max(1, diff))
     if "W" not in contract_name:
         return 10.0
-    wd = dt.weekday()
-    if wd == 0: return 2.0
-    if wd == 1: return 1.0
-    if wd == 2: return 5.0
-    if wd == 3: return 4.0
     return 3.0
 
 
@@ -111,7 +140,6 @@ def calculate_taifex_data() -> dict:
                 continue
             prod = row[1].strip()
             ident = row[2].strip()
-            # 精準比對商品名稱，避免誤加總其他契約
             if prod == "臺股期貨" and "外資" in ident:
                 txf_f_diff = int(row[7].replace(",", ""))
                 txf_f_oi = int(row[13].replace(",", ""))
@@ -144,6 +172,7 @@ def calculate_taifex_data() -> dict:
     if txf_close <= 0:
         raise RuntimeError("【數據異常】無法從期交所取得有效臺指期收盤價，資料尚未更新或連線失敗。")
 
+    d_obj = datetime.strptime(q_date, "%Y/%m/%d")
     retail_mtx_net = -mtx_inst_oi
     retail_ratio = (retail_mtx_net / mtx_total_oi * 100) if mtx_total_oi > 0 else 0.0
 
@@ -168,10 +197,14 @@ def calculate_taifex_data() -> dict:
         for row in opt_rows[1:]:
             if len(row) > idx_sess and row[idx_code].strip() == "TXO" and "一般" in row[idx_sess]:
                 m = row[idx_month].strip()
+                # 自動剔除當日已結算或過期的契約
+                exp_date = get_contract_expiry(m)
+                if exp_date and exp_date <= d_obj.date():
+                    continue
                 oi_s = row[idx_oi].strip().replace(",", "")
                 contract_oi[m] = contract_oi.get(m, 0) + (int(oi_s) if oi_s.isdigit() else 0)
 
-        # 取總未平倉量前 2 大的近月／週選主力契約合併計算，避免換月斷層
+        # 取未結算且未平倉量前 2 大的主力契約合併計算
         active_contracts = [
             m for m, _ in sorted(contract_oi.items(), key=lambda x: x[1], reverse=True)[:2]
         ]
@@ -193,10 +226,9 @@ def calculate_taifex_data() -> dict:
                     continue
 
     if not call_oi_map and not put_oi_map:
-        raise RuntimeError(f"【數據異常】無法取得 {q_date} 的 TXO 選擇權未平倉數據。")
+        raise RuntimeError(f"【數據異常】無法取得 {q_date} 的有效 TXO 選擇權未平倉數據。")
 
     near_c = " + ".join(active_contracts)
-    d_obj = datetime.strptime(q_date, "%Y/%m/%d")
     rem_days = get_days_to_expiry(d_obj, active_contracts[0] if active_contracts else "")
     T_rem = rem_days / 252.0
     sigma_est, r_rate = 0.22, 0.015
@@ -240,6 +272,9 @@ def calculate_taifex_data() -> dict:
                 closest_flip = test_s
         prev_gex = g_sum
 
+    pc_ratio = (tot_p / tot_c * 100) if tot_c > 0 else 0.0
+    is_call_pressure = (net_gex_total >= 0) and (pc_ratio < 80.0) and (txf_f_oi < -25000)
+
     same_sign_str = "正 Gamma" if net_gex_total >= 0 else "負 Gamma"
     if closest_flip:
         bull_bear_line = closest_flip
@@ -251,8 +286,13 @@ def calculate_taifex_data() -> dict:
         line_source = "小區間 Wall 籌碼平衡中樞"
 
     curr_bias = "📈 收盤在分界【之上】，偏多控盤" if txf_close >= bull_bear_line else "📉 收盤在分界【之下】，偏空防守"
-    gex_regime = "正 Gamma（區間震盪）" if net_gex_total >= 0 else "負 Gamma（波動放大）"
-    pc_ratio = (tot_p / tot_c * 100) if tot_c > 0 else 0.0
+    if is_call_pressure:
+        gex_regime = "⚠️ 假正 Gamma（主力賣 Call 壓盤偏空，勿當單純震盪）"
+    elif net_gex_total >= 0:
+        gex_regime = "正 Gamma（區間震盪）"
+    else:
+        gex_regime = "負 Gamma（波動放大）"
+
     expiry_note = f"距結算 {rem_days:.0f} 天" + (" 🔥末日輪" if rem_days <= 1.0 else "")
 
     lines = [
@@ -275,7 +315,10 @@ def calculate_taifex_data() -> dict:
         "-" * 54,
         f"🏦 外資大台未平倉淨口數：{txf_f_oi:+,d} 口（單日增減 {txf_f_diff:+,d} 口）",
         f"🐑 散戶小台多空比      ：{retail_ratio:+.1f}%（散戶淨部位 {retail_mtx_net:+,d} 口）",
-        f"📅 基準日期：{q_date}｜鎖定契約：{near_c}"
+        f"📅 基準日期：{q_date}｜鎖定有效契約：{near_c}",
+        "=" * 54,
+        f"📋 【TV 指標快速填寫】",
+        f"Flip: {bull_bear_line} | 小壓: {sc_wall} | 小撐: {sp_wall} | 大壓: {bc_wall} | 大撐: {bp_wall}"
     ]
 
     return {
@@ -334,3 +377,4 @@ if __name__ == "__main__":
     print(result["report_text"])
     save_to_db(result)
     send_email(result)
+    
