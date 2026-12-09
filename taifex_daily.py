@@ -12,15 +12,15 @@ from zoneinfo import ZoneInfo
 from email.mime.text import MIMEText
 from email.header import Header
 
-# 系統路徑與信箱設定
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(APP_DIR, "tw_stock_cache.db")
 
-SENDER_EMAIL = "hongahome@gmail.com"
-APP_PASSWORD = "fhmw fwmk xjoc ryen"
-RECEIVER_EMAIL = "hongahome@gmail.com"
+SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "hongahome@gmail.com")
+APP_PASSWORD = os.environ.get("GMAIL_APP_PASSWORD", "")
+RECEIVER_EMAIL = os.environ.get("RECEIVER_EMAIL", "hongahome@gmail.com")
 
 ctx = ssl._create_unverified_context()
+
 
 def post_csv(url, payload):
     data = urllib.parse.urlencode(payload).encode("utf-8")
@@ -37,6 +37,7 @@ def post_csv(url, payload):
                 continue
     return ""
 
+
 def bs_gamma(S, K, T, r, sigma):
     if S <= 0 or K <= 0 or T <= 0 or sigma <= 0:
         return 0.0
@@ -44,24 +45,26 @@ def bs_gamma(S, K, T, r, sigma):
     pdf = math.exp(-0.5 * d1 ** 2) / math.sqrt(2.0 * math.pi)
     return pdf / (S * sigma * math.sqrt(T))
 
-def get_days_to_expiry(dt):
+
+def get_days_to_expiry(dt, contract_name: str) -> float:
+    # 若為月選契約（不含 W），給較合理的週期天數避免 Gamma 失真
+    if "W" not in contract_name:
+        return 10.0
     wd = dt.weekday()
     if wd == 0: return 2.0
     if wd == 1: return 1.0
-    if wd == 2: return 2.0
-    if wd == 3: return 1.0
+    if wd == 2: return 5.0
+    if wd == 3: return 4.0
     return 3.0
 
-def find_best_wall(gex_map: dict, center_px: float, is_call: bool, min_dist: int = 50) -> int:
-    """在指定區間內尋找 GEX 最集中的真實結構牆"""
-    if not gex_map:
+
+def find_best_oi_wall(oi_map: dict, low_bound: float, high_bound: float) -> int:
+    """在指定價格區間內，直接找未平倉量（OI）最大的真實籌碼牆"""
+    filtered = {k: v for k, v in oi_map.items() if low_bound <= k <= high_bound and v > 0}
+    if not filtered:
         return 0
-    filtered = {
-        k: v for k, v in gex_map.items()
-        if (k >= center_px + min_dist if is_call else k <= center_px - min_dist)
-    }
-    target_map = filtered if filtered else gex_map
-    return max(target_map, key=target_map.get)
+    return max(filtered, key=filtered.get)
+
 
 def init_db():
     conn = sqlite3.connect(DB_PATH)
@@ -83,8 +86,8 @@ def init_db():
     conn.commit()
     conn.close()
 
+
 def calculate_taifex_data() -> dict:
-    """核心統一計算邏輯：抓取真實數據並計算撐壓，抓不到直接報錯不捏造"""
     q_date = ""
     txf_f_oi, txf_f_diff, mtx_inst_oi = 0, 0, 0
     mtx_total_oi, txf_close = 0, 0.0
@@ -95,26 +98,31 @@ def calculate_taifex_data() -> dict:
         if d.weekday() >= 5:
             continue
         q_date = d.strftime("%Y/%m/%d")
-        
+
         csv_fut = post_csv("https://www.taifex.com.tw/cht/3/futContractsDateDown", {
             "queryStartDate": q_date, "queryEndDate": q_date, "commodityId": ""
         })
         if not csv_fut or "臺股期貨" not in csv_fut:
             continue
 
+        txf_f_oi, txf_f_diff, mtx_inst_oi = 0, 0, 0
         for row in csv.reader(io.StringIO(csv_fut)):
             if len(row) < 14:
                 continue
-            if "臺股期貨" in row[1] and "外資" in row[2]:
+            prod = row[1].strip()
+            ident = row[2].strip()
+            # 精準比對商品名稱，避免誤加總其他契約
+            if prod == "臺股期貨" and "外資" in ident:
                 txf_f_diff = int(row[7].replace(",", ""))
                 txf_f_oi = int(row[13].replace(",", ""))
-            elif "小型臺指期貨" in row[1] and row[2].strip() in ["自營商", "投信", "外資及陸資"]:
+            elif prod == "小型臺指期貨" and ident in ["自營商", "投信", "外資及陸資"]:
                 mtx_inst_oi += int(row[13].replace(",", ""))
 
         csv_daily_fut = post_csv("https://www.taifex.com.tw/cht/3/futDataDown", {
             "down_type": "1", "queryStartDate": q_date, "queryEndDate": q_date, "commodity_id": "all"
         })
         max_tx_vol = -1
+        mtx_total_oi = 0
         for row in csv.reader(io.StringIO(csv_daily_fut)):
             if len(row) < 18:
                 continue
@@ -134,7 +142,7 @@ def calculate_taifex_data() -> dict:
             break
 
     if txf_close <= 0:
-        raise RuntimeError("【數據異常】無法從期交所取得有效臺指期收盤價，資料尚未更新或連線失敗，絕不捏造數據。")
+        raise RuntimeError("【數據異常】無法從期交所取得有效臺指期收盤價，資料尚未更新或連線失敗。")
 
     retail_mtx_net = -mtx_inst_oi
     retail_ratio = (retail_mtx_net / mtx_total_oi * 100) if mtx_total_oi > 0 else 0.0
@@ -145,8 +153,8 @@ def calculate_taifex_data() -> dict:
     opt_rows = list(csv.reader(io.StringIO(csv_opt)))
     call_oi_map, put_oi_map = {}, {}
     tot_c, tot_p = 0, 0
-    near_c = ""
-    
+    active_contracts = []
+
     if opt_rows:
         header = [h.strip() for h in opt_rows[0]]
         idx_code = next((idx for idx, h in enumerate(header) if "契約" in h), 1)
@@ -162,42 +170,41 @@ def calculate_taifex_data() -> dict:
                 m = row[idx_month].strip()
                 oi_s = row[idx_oi].strip().replace(",", "")
                 contract_oi[m] = contract_oi.get(m, 0) + (int(oi_s) if oi_s.isdigit() else 0)
-        
-        recent_contracts = sorted(list(contract_oi.keys()))[:2]
-        near_c = max(recent_contracts, key=lambda x: contract_oi[x]) if recent_contracts else ""
+
+        # 取總未平倉量前 2 大的近月／週選主力契約合併計算，避免換月斷層
+        active_contracts = [
+            m for m, _ in sorted(contract_oi.items(), key=lambda x: x[1], reverse=True)[:2]
+        ]
 
         for row in opt_rows[1:]:
-            if len(row) > idx_sess and row[idx_code].strip() == "TXO" and "一般" in row[idx_sess] and row[idx_month].strip() == near_c:
+            if len(row) > idx_sess and row[idx_code].strip() == "TXO" and "一般" in row[idx_sess] and row[idx_month].strip() in active_contracts:
                 try:
                     strike = int(float(row[idx_strike].strip()))
                     cp = row[idx_cp].strip()
                     oi_str = row[idx_oi].strip().replace(",", "")
                     oi = int(oi_str) if oi_str.isdigit() else 0
                     if cp in ["Call", "買權"]:
-                        call_oi_map[strike] = oi
+                        call_oi_map[strike] = call_oi_map.get(strike, 0) + oi
                         tot_c += oi
                     elif cp in ["Put", "賣權"]:
-                        put_oi_map[strike] = oi
+                        put_oi_map[strike] = put_oi_map.get(strike, 0) + oi
                         tot_p += oi
                 except Exception:
                     continue
 
     if not call_oi_map and not put_oi_map:
-        raise RuntimeError(f"【數據異常】無法取得 {q_date} 的 TXO 選擇權未平倉數據，停止執行，絕不捏造數據。")
+        raise RuntimeError(f"【數據異常】無法取得 {q_date} 的 TXO 選擇權未平倉數據。")
 
+    near_c = " + ".join(active_contracts)
     d_obj = datetime.strptime(q_date, "%Y/%m/%d")
-    rem_days = get_days_to_expiry(d_obj)
+    rem_days = get_days_to_expiry(d_obj, active_contracts[0] if active_contracts else "")
     T_rem = rem_days / 252.0
     sigma_est, r_rate = 0.22, 0.015
 
-    # 短線小區間（約 ±2%）與 波段大區間（拉大至最低 2,000 點或 5.5%）
     small_span = max(700, int(txf_close * 0.02))
     big_span = max(2000, int(txf_close * 0.055))
 
-    small_c_gex, small_p_gex = {}, {}
-    big_c_gex, big_p_gex = {}, {}
     net_gex_total = 0.0
-
     all_strikes = sorted(list(set(list(call_oi_map.keys()) + list(put_oi_map.keys()))))
     for k in all_strikes:
         g = bs_gamma(txf_close, k, T_rem, r_rate, sigma_est)
@@ -205,33 +212,20 @@ def calculate_taifex_data() -> dict:
         p_oi = put_oi_map.get(k, 0)
         c_gex = c_oi * g * (txf_close ** 2) * 0.01 * 50 / 1e8
         p_gex = p_oi * g * (txf_close ** 2) * 0.01 * 50 / 1e8
-
-        if txf_close <= k <= (txf_close + small_span):
-            small_c_gex[k] = c_gex
-        if (txf_close - small_span) <= k <= txf_close:
-            small_p_gex[k] = p_gex
-        if txf_close <= k <= (txf_close + big_span):
-            big_c_gex[k] = c_gex
-        if (txf_close - big_span) <= k <= txf_close:
-            big_p_gex[k] = p_gex
-
         net_gex_total += (c_gex - p_gex)
 
-    # 1. 先找出短線小區間的最強牆面
-    sc_wall = find_best_wall(small_c_gex, txf_close, is_call=True, min_dist=50)
-    sp_wall = find_best_wall(small_p_gex, txf_close, is_call=False, min_dist=50)
+    # 1. 小區間：直接以區間內未平倉量最大找真實撐壓牆
+    sc_wall = find_best_oi_wall(call_oi_map, txf_close + 50, txf_close + small_span)
+    sp_wall = find_best_oi_wall(put_oi_map, txf_close - small_span, txf_close - 50)
 
     if not sc_wall or not sp_wall:
-        raise RuntimeError(f"【數據異常】{q_date} 選擇權短線區間履約價數據不足，無法計算有效撐壓牆。")
+        raise RuntimeError(f"【數據異常】{q_date} 選擇權短線區間履約價數據不足。")
 
-    # 2. 強制大區間（天花板/地板）在更外圍尋找（排除小區間已佔據的價位），確保拉開波段差距
-    outer_c_gex = {k: v for k, v in big_c_gex.items() if k > sc_wall}
-    outer_p_gex = {k: v for k, v in big_p_gex.items() if k < sp_wall}
+    # 2. 大區間：在小區間外圍找未平倉量最大的波段天花板與地板
+    bc_wall = find_best_oi_wall(call_oi_map, sc_wall + 50, txf_close + big_span) or int(sc_wall + 500)
+    bp_wall = find_best_oi_wall(put_oi_map, txf_close - big_span, sp_wall - 50) or int(sp_wall - 500)
 
-    bc_wall = max(outer_c_gex, key=outer_c_gex.get) if outer_c_gex else int(sc_wall + 500)
-    bp_wall = max(outer_p_gex, key=outer_p_gex.get) if outer_p_gex else int(sp_wall - 500)
-
-    # 計算 Gamma Flip（波動翻轉點）
+    # 計算 Gamma Flip
     scan_low, scan_high = int(txf_close * 0.85), int(txf_close * 1.15)
     prev_gex, closest_flip = None, None
     min_dist = 999999
@@ -299,6 +293,7 @@ def calculate_taifex_data() -> dict:
         "report_text": "\n".join(lines)
     }
 
+
 def save_to_db(data: dict):
     init_db()
     conn = sqlite3.connect(DB_PATH)
@@ -315,7 +310,10 @@ def save_to_db(data: dict):
     conn.close()
     print(f"✅ 已將 {data['q_date']} 撐壓數據同步寫入 SQLite 資料庫。")
 
+
 def send_email(data: dict):
+    if not APP_PASSWORD:
+        raise RuntimeError("【設定錯誤】找不到環境變數 GMAIL_APP_PASSWORD。")
     msg = MIMEText(data["report_text"], "plain", "utf-8")
     msg["Subject"] = Header(
         f"【台指撐壓】小區間 {data['sp_wall']:,}~{data['sc_wall']:,}｜大區間 {data['bp_wall']:,}~{data['bc_wall']:,}",
@@ -329,6 +327,7 @@ def send_email(data: dict):
     server.sendmail(SENDER_EMAIL, [RECEIVER_EMAIL], msg.as_string())
     server.quit()
     print("✅ 電腦端 Email 發送成功！")
+
 
 if __name__ == "__main__":
     result = calculate_taifex_data()
