@@ -21,7 +21,8 @@ jobs:
       - name: Install dependencies
         run: |
           pip install --upgrade pip
-          pip install yfinance pandas numpy requests pillow
+          pip install yfinance pandas numpy requests pillow matplotlib
+
 
       - name: Run script
         env:
