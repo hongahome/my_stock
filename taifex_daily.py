@@ -8,6 +8,8 @@ import smtplib
 import urllib.request
 import urllib.parse
 from datetime import datetime, timedelta, date
+import urllib.error
+import time
 from zoneinfo import ZoneInfo
 from email.mime.text import MIMEText
 from email.header import Header
@@ -22,20 +24,32 @@ RECEIVER_EMAIL = os.environ.get("RECEIVER_EMAIL", "hongahome@gmail.com")
 ctx = ssl._create_unverified_context()
 
 
-def post_csv(url, payload):
+def post_csv(url, payload, retries=3, timeout=30):
     data = urllib.parse.urlencode(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url, data=data,
-        headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
-    )
-    with urllib.request.urlopen(req, context=ctx, timeout=15) as resp:
-        raw = resp.read()
-        for enc in ["cp950", "big5", "utf-8"]:
-            try:
-                return raw.decode(enc)
-            except Exception:
-                continue
-    return ""
+    last_exc = None
+    for attempt in range(retries):
+        req = urllib.request.Request(
+            url, data=data,
+            headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
+        )
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
+                raw = resp.read()
+                for enc in ["cp950", "big5", "utf-8"]:
+                    try:
+                        return raw.decode(enc)
+                    except Exception:
+                        continue
+            return ""
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500:
+                raise RuntimeError(f"[TAIFEX endpoint error] {url} HTTP {exc.code}: {exc.reason}") from exc
+            last_exc = exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+            last_exc = exc
+        if attempt < retries - 1:
+            time.sleep(2 * (attempt + 1))
+        raise RuntimeError(f"[TAIFEX endpoint error] {url} failed after {retries} retries: {last_exc}") from last_exc
 
 
 def bs_gamma(S, K, T, r, sigma):
