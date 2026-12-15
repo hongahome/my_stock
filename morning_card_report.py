@@ -8,6 +8,7 @@ import urllib.request
 import urllib.parse
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+import time
 from email.mime.image import MIMEImage
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -33,6 +34,21 @@ plt.rcParams["font.sans-serif"] = [chosen_font]
 plt.rcParams["axes.unicode_minus"] = False
 
 ctx = ssl._create_unverified_context()
+
+
+def _yf_download_retry(*args, **kwargs):
+    last_exc = None
+    for attempt in range(3):
+        try:
+            df = yf.download(*args, **kwargs)
+            if df is not None and not df.empty:
+                return df
+            last_exc = RuntimeError("Yahoo Finance returned empty data")
+        except Exception as exc:
+            last_exc = exc
+        if attempt < 2:
+            time.sleep(2 * (attempt + 1))
+raise RuntimeError(f"[Yahoo Finance error] download failed after 3 retries: {last_exc}") from last_exc
 
 
 def fetch_latest_tx_night_close() -> tuple[float, str]:
@@ -115,7 +131,7 @@ def get_morning_bias_summary() -> dict:
         conn.close()
         raise RuntimeError("無法取得有效臺指期夜盤或日盤基準價格")
 
-    df_twii = yf.download("^TWII", period="8mo", progress=False)
+    df_twii = _yf_download_retry("^TWII", period="8mo", progress=False)
     if isinstance(df_twii.columns, pd.MultiIndex):
         df_twii.columns = df_twii.columns.get_level_values(0)
     df_twii = df_twii.dropna(subset=["Close"])
@@ -236,7 +252,7 @@ def main():
         raise RuntimeError("【錯誤】無法取得有效臺指期夜盤或日盤基準價格，停止執行。")
 
     # 3. 抓取加權指數均線（10MA / 120MA）
-    df_twii = yf.download("^TWII", period="8mo", progress=False)
+    df_twii = _yf_download_retry("^TWII", period="8mo", progress=False)
     if isinstance(df_twii.columns, pd.MultiIndex):
         df_twii.columns = df_twii.columns.get_level_values(0)
     df_twii = df_twii.dropna(subset=["Close"])
