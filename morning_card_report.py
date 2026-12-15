@@ -48,7 +48,7 @@ def _yf_download_retry(*args, **kwargs):
             last_exc = exc
         if attempt < 2:
             time.sleep(2 * (attempt + 1))
-raise RuntimeError(f"[Yahoo Finance error] download failed after 3 retries: {last_exc}") from last_exc
+        raise RuntimeError(f"[Yahoo Finance error] download failed after 3 retries: {last_exc}") from last_exc
 
 
 def fetch_latest_tx_night_close() -> tuple[float, str]:
